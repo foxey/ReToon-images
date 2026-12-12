@@ -21,6 +21,13 @@ hold_pwm() {	# <device> <period ns> <duty ns>
 	done
 }
 
+# The Cortex-M4 exists only on the i.MX6SX (the Toon 2). On any other SoC (a
+# spare board, the Cubox validation image) its registers are not there and
+# touching them faults, so skip the whole service instead of failing the boot.
+has_m4() {
+	tr '\0' '\n' < /proc/device-tree/compatible 2>/dev/null | grep -qx 'fsl,imx6sx'
+}
+
 load_m4() {
 	if [ -d $RPROC ]; then
 		[ "$(cat $RPROC/state)" = running ] && echo stop > $RPROC/state
@@ -33,6 +40,7 @@ load_m4() {
 
 case "$1" in
   start)
+	has_m4 || { echo "toon-m4: no Cortex-M4 on this SoC, not started"; exit 0; }
 	hold_pwm 2084000.pwm 25000 12500	# PWM2: ultrasonic 40 kHz
 	hold_pwm 22a4000.pwm 36364 6545		# PWM5: VOC heater 27.5 kHz 18 %
 	load_m4 || { echo "toon-m4: firmware load failed"; exit 1; }
@@ -52,6 +60,7 @@ case "$1" in
 	start-stop-daemon -S -q -b -m -p $PIDFILE -x /usr/bin/toon-m4d -- $OPTS
 	;;
   stop)
+	has_m4 || exit 0
 	# The daemon must be gone before the M4 stops: remoteproc's stop clears
 	# ENABLE_M4, and a mailbox read after that hangs the A9 bus.
 	PID=$(cat $PIDFILE 2>/dev/null)

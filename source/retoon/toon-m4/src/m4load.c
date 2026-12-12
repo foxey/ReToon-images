@@ -206,9 +206,38 @@ static void dump_status(volatile uint32_t *mb)
 		       mb[OFF_FAULT / 4 + 5]);
 }
 
+/* The M4 is part of the i.MX6SX only. Elsewhere the SRC/CCM/TCM addresses below
+ * are other hardware or nothing, and a /dev/mem access faults (or hangs the bus),
+ * so refuse before touching anything. If the device tree cannot be read, carry on:
+ * M4LOAD_FORCE=1 skips the check for bring-up experiments. */
+static int soc_has_m4(void)
+{
+	char buf[512];
+	size_t n, i;
+	FILE *f;
+
+	if (getenv("M4LOAD_FORCE"))
+		return 1;
+	f = fopen("/proc/device-tree/compatible", "rb");
+	if (!f)
+		return 1;
+	n = fread(buf, 1, sizeof(buf) - 1, f);
+	fclose(f);
+	buf[n] = 0;
+	for (i = 0; i < n; i += strlen(buf + i) + 1)
+		if (!strcmp(buf + i, "fsl,imx6sx"))
+			return 1;
+	return 0;
+}
+
 int main(int argc, char **argv)
 {
 	const char *cmd = argc > 1 ? argv[1] : "status";
+
+	if (!soc_has_m4()) {
+		fprintf(stderr, "m4load: no Cortex-M4 on this SoC (not an fsl,imx6sx)\n");
+		return 2;
+	}
 
 	setvbuf(stdout, NULL, _IONBF, 0);	/* every line out before the next access */
 	g_fd = open("/dev/mem", O_RDWR | O_SYNC);
