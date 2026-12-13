@@ -13,7 +13,8 @@ const BASE = location.origin + location.pathname.replace(/[^/]*$/, '');
 const API = BASE + 'cgi-bin/api';
 const SUPPORTED = ['tile', 'heading', 'thermostat', 'entities', 'markdown', 'custom:toon-clock',
   'grid', 'vertical-stack', 'horizontal-stack', 'conditional', 'custom:retoon-app', 'history-graph',
-  'statistics-graph', 'energy-usage-graph', 'energy-solar-graph', 'energy-gas-graph', 'energy-distribution', 'gauge'];
+  'statistics-graph', 'energy-usage-graph', 'energy-solar-graph', 'energy-gas-graph', 'energy-distribution', 'gauge',
+  'alarm-panel'];
 const TYPES = { tile: 'Tile', heading: 'Heading', thermostat: 'Thermostat', gauge: 'Gauge', entities: 'List of entities',
   markdown: 'Text', 'custom:toon-clock': 'Clock', 'custom:retoon-app': 'App', 'history-graph': 'Graph' };
 const ENERGY = { 'energy-usage-graph': 'Energy usage', 'energy-solar-graph': 'Solar production', 'energy-gas-graph': 'Gas usage',
@@ -24,7 +25,8 @@ const FEATURES = { '': 'None', 'light-brightness': 'Brightness slider', 'media-p
   'cover-position': 'Position slider', 'cover-open-close': 'Open / stop / close buttons',
   'target-temperature': 'Temperature − / +', 'select-options': 'Option buttons', 'climate-hvac-modes': 'Heating mode buttons',
   'climate-preset-modes': 'Preset buttons', 'climate-fan-modes': 'Fan speed buttons',
-  'climate-swing-modes': 'Swing buttons', 'fan-preset-modes': 'Fan preset buttons', 'fan-speed': 'Fan speed slider' };
+  'climate-swing-modes': 'Swing buttons', 'fan-preset-modes': 'Fan preset buttons', 'fan-speed': 'Fan speed slider',
+  'alarm-modes': 'Alarm buttons (arm / disarm)' };
 /* the features with a row of buttons: which list in the card picks them, and
    where the entity keeps what can be chosen (as Home Assistant has it) */
 /* a tile's own text size and colour (our own options, the screen's names) */
@@ -794,6 +796,8 @@ function editCard(cards, index, at) {
           if (OPTION_LISTS[((c.features || [])[0] || {}).type] && entities.some(e => e.id === id)) setTimeout(draw);
           /* the display is of little use without its slider: put it there */
           if (id === 'toon.display' && c.type === 'tile' && !c.features) { c.features = [{ type: 'light-brightness' }]; draw(); }
+          /* an alarm the same: its buttons, with a keypad on the Toon when it asks for a code */
+          if (id.startsWith('alarm_control_panel.') && c.type === 'tile' && !c.features) { c.features = [{ type: 'alarm-modes' }]; draw(); }
         }, want),
           text('Name (empty = its own name)', 'name'));
       }

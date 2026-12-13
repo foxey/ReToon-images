@@ -674,6 +674,255 @@ static void on_slider(lv_event_t *ev)
 	}
 }
 
+/* ---- alarm panels ------------------------------------------------------ */
+
+static lv_obj_t *small_button(lv_obj_t *parent, const char *label, const lv_font_t *font);
+static bool is_type(cJSON *cfg, const char *t);
+
+/*
+ * Home Assistant's alarm_control_panel: its modes as buttons (the tile
+ * feature "alarm-modes" with its "modes", and the "alarm-panel" card with
+ * its "states"), and while it is armed one button to disarm it. When the
+ * alarm asks for a code (its code_format), a keypad comes first; the code
+ * goes to Home Assistant with the action and is not kept or logged.
+ */
+static const struct alarm_mode {
+	const char *mode, *arm, *service, *label;
+	int bit;			/* in supported_features; 0: disarm */
+} alarm_modes[] = {
+	{ "armed_home", "arm_home", "alarm_arm_home", "Home", 1 },
+	{ "armed_away", "arm_away", "alarm_arm_away", "Away", 2 },
+	{ "armed_night", "arm_night", "alarm_arm_night", "Night", 4 },
+	{ "armed_vacation", "arm_vacation", "alarm_arm_vacation", "Vacation", 32 },
+	{ "armed_custom_bypass", "arm_custom_bypass", "alarm_arm_custom_bypass", "Custom", 16 },
+	{ "disarmed", "disarm", "alarm_disarm", "Disarm", 0 },
+};
+#define N_ALARM_MODES	(int)(sizeof(alarm_modes) / sizeof(alarm_modes[0]))
+
+/* "armed_home" or "arm_home" */
+static int alarm_mode(const char *s)
+{
+	for (int i = 0; s && i < N_ALARM_MODES; i++)
+		if (!strcmp(s, alarm_modes[i].mode) || !strcmp(s, alarm_modes[i].arm))
+			return i;
+	return -1;
+}
+
+/* the buttons for now: disarmed (or not known yet) the modes to arm,
+   armed, arming, pending or triggered only Disarm */
+static cJSON *alarm_options(struct card *c, struct entity *e)
+{
+	static cJSON *list;
+	cJSON *want = c->feat ? cJSON_GetObjectItemCaseSensitive(c->feat, "modes") : NULL;
+	cJSON *sf = cJSON_GetObjectItemCaseSensitive(e->attr, "supported_features"), *w;
+	bool panel = c->feat == c->cfg;	/* the alarm-panel card */
+	bool used[N_ALARM_MODES] = { false };
+
+	cJSON_Delete(list);
+	list = cJSON_CreateArray();
+	if (e->state && !is_unknown(e->state) && strcmp(e->state, "disarmed")) {
+		cJSON_AddItemToArray(list, cJSON_CreateString("disarmed"));
+		return list;
+	}
+	if (panel)
+		want = cJSON_GetObjectItemCaseSensitive(c->cfg, "states");
+	if (!cJSON_IsArray(want) || !cJSON_GetArraySize(want)) {
+		/* as Home Assistant: the card arms home and away, the tile
+		   feature every mode the alarm has */
+		want = NULL;
+		for (int i = 0; i < N_ALARM_MODES; i++)
+			if (alarm_modes[i].bit && (cJSON_IsNumber(sf) ? !panel && (sf->valueint & alarm_modes[i].bit) :
+						   alarm_modes[i].bit <= 2))
+				used[i] = true;
+		if (panel)
+			used[0] = used[1] = true;
+	}
+	cJSON_ArrayForEach(w, want) {
+		int i = alarm_mode(cJSON_IsString(w) ? w->valuestring : NULL);
+
+		if (i >= 0 && alarm_modes[i].bit)
+			used[i] = true;
+	}
+	for (int i = 0; i < N_ALARM_MODES; i++)
+		if (used[i] && (!cJSON_IsNumber(sf) || (sf->valueint & alarm_modes[i].bit)))
+			cJSON_AddItemToArray(list, cJSON_CreateString(alarm_modes[i].mode));
+	return list;
+}
+
+static lv_obj_t *kp_win, *kp_ta;
+static lv_timer_t *kp_timer;
+static char kp_ent[96];
+static int kp_mode;
+
+static void keypad_close(void)
+{
+	if (!kp_win)
+		return;
+	lv_textarea_set_text(kp_ta, "");
+	if (kp_timer)
+		lv_timer_delete(kp_timer);
+	kp_timer = NULL;
+	lv_obj_delete_async(kp_win);
+	kp_win = kp_ta = NULL;
+}
+
+static void keypad_send(void)
+{
+	const char *code = lv_textarea_get_text(kp_ta);
+	cJSON *d;
+
+	if (!code || !code[0])
+		return;
+	d = cJSON_CreateObject();
+	cJSON_AddStringToObject(d, "code", code);
+	ha_call("alarm_control_panel", alarm_modes[kp_mode].service, kp_ent, d);
+	keypad_close();
+}
+
+/* nothing typed for a while: the keypad goes, and what was typed with it */
+static void keypad_timeout(lv_timer_t *t)
+{
+	(void)t;
+	kp_timer = NULL;	/* a one-shot timer deletes itself */
+	keypad_close();
+}
+
+static void keypad_touched(void)
+{
+	if (kp_timer)
+		lv_timer_reset(kp_timer);
+}
+
+static void on_keypad(lv_event_t *ev)
+{
+	lv_obj_t *bm = lv_event_get_target(ev);
+	const char *k = lv_buttonmatrix_get_button_text(bm, lv_buttonmatrix_get_selected_button(bm));
+
+	keypad_touched();
+	if (!k)
+		return;
+	if (!strcmp(k, "OK"))
+		keypad_send();
+	else if (k[0] >= '0' && k[0] <= '9' && !k[1])
+		lv_textarea_add_char(kp_ta, k[0]);
+	else
+		lv_textarea_set_text(kp_ta, "");
+}
+
+static void on_keyboard(lv_event_t *ev)
+{
+	lv_event_code_t code = lv_event_get_code(ev);
+
+	keypad_touched();
+	if (code == LV_EVENT_READY)
+		keypad_send();
+	else if (code == LV_EVENT_CANCEL)
+		keypad_close();
+}
+
+static void on_keypad_cancel(lv_event_t *ev)
+{
+	(void)ev;
+	keypad_close();
+}
+
+static void keypad_open(struct card *c, int mode, bool digits)
+{
+	static const char *map[] = { "1", "2", "3", "\n", "4", "5", "6", "\n", "7", "8", "9", "\n",
+				     "", "0", "OK", "" };
+	struct entity *e = ent_get(c->ent);
+	const char *name = jstr(c->cfg, "name");
+	lv_obj_t *l, *b;
+	char buf[160];
+
+	keypad_close();
+	if (!name)
+		name = ent_str(e, "friendly_name");
+	snprintf(kp_ent, sizeof(kp_ent), "%s", c->ent);
+	kp_mode = mode;
+	map[12] = tr("Clear code");
+
+	kp_win = lv_obj_create(lv_layer_top());
+	lv_obj_remove_style_all(kp_win);
+	lv_obj_set_size(kp_win, SCREEN_W, SCREEN_H);
+	lv_obj_set_style_bg_color(kp_win, lv_color_hex(C_BG), 0);
+	lv_obj_set_style_bg_opa(kp_win, LV_OPA_COVER, 0);
+	lv_obj_add_flag(kp_win, LV_OBJ_FLAG_CLICKABLE);
+	lv_obj_remove_flag(kp_win, LV_OBJ_FLAG_SCROLLABLE);
+
+	snprintf(buf, sizeof(buf), "%s: %s", name ? name : c->ent, tr(alarm_modes[mode].label));
+	l = text(kp_win, f_head, C_TEXT, buf);
+	lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
+	lv_obj_set_width(l, SCREEN_W - S(48) - S(190));
+	lv_obj_set_pos(l, S(24), S(20));
+	b = small_button(kp_win, tr("Cancel"), f_body);
+	lv_obj_set_size(b, S(170), S(52));
+	lv_obj_set_pos(b, SCREEN_W - S(24) - S(170), S(10));
+	lv_obj_add_event_cb(b, on_keypad_cancel, LV_EVENT_CLICKED, NULL);
+
+	kp_ta = lv_textarea_create(kp_win);
+	lv_textarea_set_one_line(kp_ta, true);
+	lv_textarea_set_password_mode(kp_ta, true);
+	lv_textarea_set_password_show_time(kp_ta, 0);
+	lv_textarea_set_max_length(kp_ta, 32);
+	lv_obj_set_scrollbar_mode(kp_ta, LV_SCROLLBAR_MODE_OFF);
+	lv_textarea_set_placeholder_text(kp_ta, tr("Code"));
+	lv_obj_set_style_text_font(kp_ta, f_head, 0);
+	lv_obj_set_style_text_align(kp_ta, LV_TEXT_ALIGN_CENTER, 0);
+	lv_obj_set_size(kp_ta, S(400), S(56));
+	lv_obj_align(kp_ta, LV_ALIGN_TOP_MID, 0, S(76));
+	lv_obj_add_state(kp_ta, LV_STATE_FOCUSED);
+
+	if (digits) {
+		lv_obj_t *bm = lv_buttonmatrix_create(kp_win);
+
+		lv_buttonmatrix_set_map(bm, map);
+		lv_obj_set_size(bm, S(420), SCREEN_H - S(150) - S(12));
+		lv_obj_align(bm, LV_ALIGN_BOTTOM_MID, 0, -S(12));
+		lv_obj_set_style_bg_opa(bm, LV_OPA_TRANSP, 0);
+		lv_obj_set_style_border_width(bm, 0, 0);
+		lv_obj_set_style_pad_all(bm, 0, 0);
+		lv_obj_set_style_pad_row(bm, S(10), 0);
+		lv_obj_set_style_pad_column(bm, S(10), 0);
+		lv_obj_set_style_bg_color(bm, lv_color_hex(C_CARD_HI), LV_PART_ITEMS);
+		lv_obj_set_style_bg_color(bm, lv_color_hex(C_ACCENT), LV_PART_ITEMS | LV_STATE_PRESSED);
+		lv_obj_set_style_text_color(bm, lv_color_hex(C_TEXT), LV_PART_ITEMS);
+		lv_obj_set_style_text_font(bm, f_mid, LV_PART_ITEMS);
+		lv_obj_set_style_radius(bm, S(10), LV_PART_ITEMS);
+		lv_obj_set_style_shadow_width(bm, 0, LV_PART_ITEMS);
+		lv_obj_set_style_border_width(bm, 0, LV_PART_ITEMS);
+		lv_obj_add_event_cb(bm, on_keypad, LV_EVENT_VALUE_CHANGED, NULL);
+	} else {
+		lv_obj_t *kb = lv_keyboard_create(kp_win);
+
+		lv_obj_set_size(kb, SCREEN_W, S(350));
+		lv_obj_align(kb, LV_ALIGN_BOTTOM_MID, 0, 0);
+		lv_obj_set_style_text_font(kb, f_head, 0);
+		lv_keyboard_set_textarea(kb, kp_ta);
+		lv_obj_add_event_cb(kb, on_keyboard, LV_EVENT_READY, NULL);
+		lv_obj_add_event_cb(kb, on_keyboard, LV_EVENT_CANCEL, NULL);
+		lv_obj_add_event_cb(kb, on_keyboard, LV_EVENT_VALUE_CHANGED, NULL);
+	}
+	kp_timer = lv_timer_create(keypad_timeout, 30 * 1000, NULL);
+	lv_timer_set_repeat_count(kp_timer, 1);
+}
+
+static void alarm_do(struct card *c, const char *opt)
+{
+	struct entity *e = ent_get(c->ent);
+	const char *fmt = ent_str(e, "code_format");
+	int i = alarm_mode(opt);
+
+	if (i < 0)
+		return;
+	/* arming without a code when Home Assistant says it needs none */
+	if (fmt && fmt[0] && (!alarm_modes[i].bit ||
+			      !cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(e->attr, "code_arm_required"))))
+		keypad_open(c, i, !strcmp(fmt, "number"));
+	else
+		ha_call("alarm_control_panel", alarm_modes[i].service, c->ent, NULL);
+}
+
 static void on_option(lv_event_t *ev)
 {
 	struct card *c = lv_event_get_user_data(ev);
@@ -683,7 +932,10 @@ static void on_option(lv_event_t *ev)
 	char domain[32];
 
 	domain_of(c->ent, domain, sizeof(domain));
-	if (!strcmp(c->feature, "climate-hvac-modes")) {
+	if (!strcmp(c->feature, "alarm-modes")) {
+		cJSON_Delete(d);
+		alarm_do(c, opt);
+	} else if (!strcmp(c->feature, "climate-hvac-modes")) {
 		cJSON_AddStringToObject(d, "hvac_mode", opt);
 		ha_call("climate", "set_hvac_mode", c->ent, d);
 	} else if (!strcmp(c->feature, "climate-fan-modes")) {
@@ -854,7 +1106,9 @@ static const char *feature_list_key(const char *feature)
 	       !strcmp(feature, "climate-preset-modes") ? "preset_modes" :
 	       !strcmp(feature, "fan-preset-modes") ? "preset_modes" :
 	       !strcmp(feature, "climate-fan-modes") ? "fan_modes" :
-	       !strcmp(feature, "climate-swing-modes") ? "swing_modes" : "options";
+	       !strcmp(feature, "climate-swing-modes") ? "swing_modes" :
+	       /* an alarm's modes: alarm_options() picks them */
+	       !strcmp(feature, "alarm-modes") ? "" : "options";
 }
 
 #define MAX_OPTIONS	5
@@ -941,7 +1195,9 @@ static void set_options(struct card *c, cJSON *options, const char *current)
 			snprintf(label, sizeof(label), "%s", list[i]);
 			/* the Toon's own option lists (toon.boiler_connection) in the
 			   screen's language; another select keeps its options as written */
-			if ((!strncmp(c->feature, "climate-", 8) || !strncmp(c->ent, "toon.", 5)) &&
+			if (!strcmp(c->feature, "alarm-modes") && alarm_mode(list[i]) >= 0) {
+				snprintf(label, sizeof(label), "%s", tr(alarm_modes[alarm_mode(list[i])].label));
+			} else if ((!strncmp(c->feature, "climate-", 8) || !strncmp(c->ent, "toon.", 5)) &&
 			    state_text(list[i])) {
 				snprintf(label, sizeof(label), "%s", state_text(list[i]));
 			} else if (!strncmp(c->feature, "climate-", 8)) {
@@ -1107,6 +1363,8 @@ static void card_update(void *user)
 				    ent_str(e, "swing_mode"));
 		else if (!strcmp(c->feature, "cover-open-close"))
 			set_options(c, cover_buttons(), NULL);
+		else if (!strcmp(c->feature, "alarm-modes"))
+			set_options(c, alarm_options(c, e), e->state);
 		else
 			set_options(c, cJSON_GetObjectItemCaseSensitive(e->attr, "options"), e->state);
 	}
@@ -1272,7 +1530,8 @@ static bool known_feature(const char *t)
 		     !strcmp(t, "target-temperature") || !strcmp(t, "select-options") ||
 		     !strcmp(t, "climate-hvac-modes") || !strcmp(t, "climate-preset-modes") ||
 		     !strcmp(t, "climate-fan-modes") || !strcmp(t, "climate-swing-modes") ||
-		     !strcmp(t, "fan-preset-modes") || !strcmp(t, "fan-speed"));
+		     !strcmp(t, "fan-preset-modes") || !strcmp(t, "fan-speed") ||
+		     !strcmp(t, "alarm-modes"));
 }
 
 /* a tile's own text size ("small", "normal", "large", "x-large"; our own option) */
@@ -1297,6 +1556,13 @@ static lv_obj_t *tile(lv_obj_t *parent, cJSON *cfg, const char *entity, int w)
 	int dy = (TILE_H - S(66)) / 2;	/* laid out for 66: the middle of the real height */
 	lv_obj_t *o;
 
+	/* the alarm-panel card: a tile with the alarm's buttons, its own
+	   settings ("states") in the card */
+	if (is_type(cfg, "alarm-panel")) {
+		c->feature = "alarm-modes";
+		c->feat = cfg;
+		h += FEAT_H - 4;
+	}
 	cJSON_ArrayForEach(f, cJSON_GetObjectItemCaseSensitive(cfg, "features"))
 		if (known_feature(jstr(f, "type")) && !c->feature) {
 			c->feature = jstr(f, "type");
@@ -2422,6 +2688,8 @@ static lv_obj_t *make_card(lv_obj_t *parent, cJSON *cfg, int w)
 	}
 	if (!strcmp(type, "gauge") && ent)
 		return gauge(parent, cfg, ent, w);
+	if (!strcmp(type, "alarm-panel") && ent)
+		return tile(parent, cfg, ent, w);
 	if (!strcmp(type, "markdown"))
 		return markdown(parent, cfg, w);
 	if (!strcmp(type, "vertical-stack"))
@@ -2496,7 +2764,8 @@ static int card_columns(cJSON *cfg)
 	if (cJSON_IsString(c))		/* "full" */
 		return 12;
 	if (type && (!strcmp(type, "tile") || !strcmp(type, "button") || !strcmp(type, "entity") ||
-		     !strcmp(type, "sensor") || !strcmp(type, "light") || !strcmp(type, "gauge")))
+		     !strcmp(type, "sensor") || !strcmp(type, "light") || !strcmp(type, "gauge") ||
+		     !strcmp(type, "alarm-panel")))
 		return 6;
 	return 12;
 }
