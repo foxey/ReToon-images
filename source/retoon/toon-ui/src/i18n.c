@@ -153,8 +153,14 @@ static const char *const nl[][2] = {
 	{ "Restart", "Herstarten" },
 	{ "Cancel", "Annuleren" },
 	{ "Yes", "Ja" },
+	/* an alarm's buttons and its keypad */
+	{ "Home", "Thuis" }, { "Away", "Weg" }, { "Night", "Nacht" }, { "Vacation", "Vakantie" },
+	{ "Custom", "Aangepast" }, { "Disarm", "Uitschakelen" }, { "Clear code", "Wissen" }, { "Code", "Code" },
 	{ "Are you sure?", "Weet je het zeker?" },
 	{ "Close", "Sluiten" },
+	/* a group's window */
+	{ "%s · %d members", "%s · %d leden" },
+	{ "%s · %d members, %d unavailable", "%s · %d leden, %d niet beschikbaar" },
 	{ "No picture from this camera", "Geen beeld van deze camera" },
 	{ "Restart the Toon now? ReToon starts again.", "De Toon nu herstarten? ReToon start daarna weer." },
 	{ "Restart the Toon now? It will start the original Toon software, because "
@@ -262,7 +268,8 @@ static const char *const states_nl[][2] = {
 	{ "armed_away", "Ingeschakeld (weg)" }, { "armed_home", "Ingeschakeld (thuis)" },
 	{ "armed_night", "Ingeschakeld (nacht)" }, { "armed_vacation", "Ingeschakeld (vakantie)" },
 	{ "disarmed", "Uitgeschakeld" }, { "triggered", "Alarm" }, { "pending", "In afwachting" },
-	{ "arming", "Inschakelen" },
+	{ "arming", "Inschakelen" }, { "disarming", "Uitschakelen" },
+	{ "armed_custom_bypass", "Ingeschakeld (aangepast)" },
 	{ "cleaning", "Schoonmaken" }, { "docked", "Gedockt" }, { "returning", "Keert terug" },
 	{ "charging", "Opladen" }, { "discharging", "Ontladen" },
 	{ "above_horizon", "Boven de horizon" }, { "below_horizon", "Onder de horizon" },

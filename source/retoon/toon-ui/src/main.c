@@ -473,6 +473,8 @@ static void command(char *line)
 	lv_display_trigger_activity(NULL);
 	if (sscanf(line, "tap %d %d", &a, &b) == 2) {
 		inj = (typeof(inj)){ a, b, a, b, now_ms(), 120, true };
+	} else if (sscanf(line, "hold %d %d", &a, &b) == 2) {
+		inj = (typeof(inj)){ a, b, a, b, now_ms(), 800, true };	/* a long press */
 	} else if (sscanf(line, "swipe %d %d %d %d", &a, &b, &c, &d) == 4) {
 		inj = (typeof(inj)){ a, b, c, d, now_ms(), 250, true };
 	} else if (!strcmp(line, "view dim")) {

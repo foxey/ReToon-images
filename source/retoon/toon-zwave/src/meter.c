@@ -12,6 +12,13 @@
  *   retoon/meter    n<node>_<what>=<value> for the ones turned on
  *
  * Which ones are turned on: "meters=" in config/zwave.conf.
+ *
+ * A meter total (kWh, m3) only goes up, and only as fast as a house can use
+ * it. A reading that goes down, or rises more than that, is held back until
+ * three readings in a row agree with it (a new meter, or an adapter that was
+ * away for a long time). One wrong reading from an adapter, such as one with
+ * a single bit flipped, never reaches Home Assistant, where a total that
+ * jumps up and back counts twice as usage.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -37,6 +44,10 @@ static struct value {
 	int node;
 	char what[24];
 	char text[24];
+	int have;		/* totals: a reading was accepted */
+	double ok, t_ok;	/* the last accepted reading and when */
+	int npend;		/* readings in a row that agree with pend */
+	double pend, t_pend;
 } values[MAX_VALUES];
 static int nvalues;
 
@@ -133,7 +144,76 @@ static void saw_node(int node)
 	fprintf(stderr, "toon-zwaved: meter adapter at node %d\n", node);
 }
 
-static void set_value(int node, const char *what, double v, int decimals)
+static double now_s(void)
+{
+	struct timespec ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ts.tv_sec + ts.tv_nsec / 1e9;
+}
+
+/* the most a total can rise per hour: electricity 30 kW (more than a house
+   on 3 x 40 A), gas 10 m3/h, water 6 m3/h; others as electricity */
+static double max_per_hour(const char *what)
+{
+	if (!strcmp(what, "gas"))
+		return 10;
+	if (!strcmp(what, "water"))
+		return 6;
+	return 30;
+}
+
+static int can_follow(const char *what, double from, double to, double secs)
+{
+	return to >= from && to - from <= max_per_hour(what) * secs / 3600 + 0.1;
+}
+
+static void log_report(const char *why, int node, const char *what, double v,
+		       const struct value *x, const unsigned char *p, int len)
+{
+	char hex[3 * 64 + 1];
+	int n = 0;
+
+	for (int i = 0; i < len && i < 64; i++)
+		n += snprintf(hex + n, sizeof(hex) - n, "%02x", p[i]);
+	fprintf(stderr, "toon-zwaved: node %d %s %s %.3f (last %.3f); report %s\n",
+		node, what, why, v, x->ok, hex);
+}
+
+/* a total: may v be published? (see the top of this file) */
+static int accept_total(struct value *x, double v, const unsigned char *p, int len)
+{
+	double now = now_s();
+
+	if (!x->have || can_follow(x->what, x->ok, v, now - x->t_ok))
+		goto accept;
+	/* a little lower: the last one was a bit high; wait for the meter */
+	if (v < x->ok && v >= x->ok * 0.9) {
+		x->npend = 0;
+		return 0;
+	}
+	if (x->npend && can_follow(x->what, x->pend, v, now - x->t_pend))
+		x->npend++;
+	else
+		x->npend = 1;
+	x->pend = v;
+	x->t_pend = now;
+	if (x->npend >= 3) {
+		log_report("accepted after 3 readings", x->node, x->what, v, x, p, len);
+		goto accept;
+	}
+	log_report("held back", x->node, x->what, v, x, p, len);
+	return 0;
+accept:
+	x->have = 1;
+	x->ok = v;
+	x->t_ok = now;
+	x->npend = 0;
+	return 1;
+}
+
+static void set_value(int node, const char *what, double v, int decimals,
+		      int total, const unsigned char *p, int len)
 {
 	struct value *x = NULL;
 
@@ -144,9 +224,12 @@ static void set_value(int node, const char *what, double v, int decimals)
 		if (nvalues == MAX_VALUES)
 			return;
 		x = &values[nvalues++];
+		memset(x, 0, sizeof(*x));
 		x->node = node;
 		snprintf(x->what, sizeof(x->what), "%s", what);
 	}
+	if (total && !accept_total(x, v, p, len))
+		return;
 	snprintf(x->text, sizeof(x->text), "%.*f", decimals, v);
 }
 
@@ -222,11 +305,27 @@ static void current_data(int node, int ep, const unsigned char *p, int len)
 			snprintf(what, sizeof(what), "%s_flow", base);
 		else
 			snprintf(what, sizeof(what), "%s_s%d", base, scale);
-		set_value(node, what, v, precision);
+		set_value(node, what, v, precision, scale == 0, p, len);
 		changed = 1;
 	}
 	if (changed)
 		meter_write();
+}
+
+/* CRC-16 encapsulation: CRC-CCITT from 0x1D0F over 56 01 and the command */
+static int crc_ok(const unsigned char *c, int len)
+{
+	unsigned int crc = 0x1d0f;
+
+	for (int i = 0; i < len - 2; i++)
+		for (int bit = 0x80; bit; bit >>= 1) {
+			int x = !!(c[i] & bit) != !!(crc & 0x8000);
+
+			crc = (crc << 1) & 0xffff;
+			if (x)
+				crc ^= 0x1021;
+		}
+	return crc == ((unsigned)c[len - 2] << 8 | c[len - 1]);
 }
 
 /* a command from a node: unpacked from CRC-16 and Multi Channel */
@@ -236,6 +335,10 @@ static void command(int node, const unsigned char *c, int len)
 
 	for (int depth = 0; depth < 3 && len >= 2; depth++) {
 		if (c[0] == 0x56 && c[1] == 0x01 && len > 4) {	/* CRC-16 encapsulation */
+			if (!crc_ok(c, len)) {
+				fprintf(stderr, "toon-zwaved: node %d: bad CRC-16, report dropped\n", node);
+				return;
+			}
 			c += 2;
 			len -= 4;
 		} else if (c[0] == 0x60 && c[1] == 0x0d && len > 4) {	/* Multi Channel */

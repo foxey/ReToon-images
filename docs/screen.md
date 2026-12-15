@@ -190,11 +190,13 @@ shown. The file is watched: saving it rebuilds the screen.
 | Card | Notes |
 |---|---|
 | `tile` | name, state, icon, `color`, `hide_state`, our own `name_size` / `state_size` (`small`, `large`, `x-large`) and `name_color` / `state_color` (a colour name such as `red` or `#rrggbb`) and `on_color` (the tile's background while its entity is on; Home Assistant does not use these five), `tap_action` (`toggle`, `none`, `navigate`, `perform-action` with `perform_action`, `target`, `data`; `confirmation`: `true` or `{ "text": ... }` asks "Are you sure?" first). A number shows the decimals of the entity's "Display precision" in Home Assistant (or its integration's suggested precision); without one, at most one decimal |
-| tile features | `light-brightness`, `media-player-volume-slider`, `cover-position` (a slider), `cover-open-close` (open, stop and close buttons), `target-temperature`, `select-options`, `climate-hvac-modes`, `climate-preset-modes`, `climate-fan-modes`, `climate-swing-modes`, and for a fan `fan-preset-modes` (its presets as buttons) and `fan-speed` (a slider, 0 % is off) (the first known one is used). The button rows take their list as in Home Assistant (`options`, `hvac_modes`, `preset_modes`, `fan_modes`, `swing_modes`): only those, in that order, at most 5; without it all the entity's options (more than 5 heating modes: the first 4 and `off`) |
+| tile features | `light-brightness`, `media-player-volume-slider`, `cover-position` (a slider), `cover-open-close` (open, stop and close buttons), `target-temperature`, `select-options`, `climate-hvac-modes`, `climate-preset-modes`, `climate-fan-modes`, `climate-swing-modes`, and for a fan `fan-preset-modes` (its presets as buttons) and `fan-speed` (a slider, 0 % is off), and for an alarm `alarm-modes` (see `alarm-panel`; its `modes`, such as `armed_home`, without them every mode the alarm has) (the first known one is used). The button rows take their list as in Home Assistant (`options`, `hvac_modes`, `preset_modes`, `fan_modes`, `swing_modes`): only those, in that order, at most 5; without it all the entity's options (more than 5 heating modes: the first 4 and `off`) |
 | `heading` | `heading`, `icon`, `heading_style` |
 | `thermostat` | a dial: room and target temperature, − / +, buttons: a `climate-hvac-modes`, `climate-preset-modes`, `climate-fan-modes` or `climate-swing-modes` feature with its list as for a tile, else the entity's presets, or its modes when it has none; `features: []` (an empty list, "None" in the web interface): no buttons, as in Home Assistant; `style` `compact`, `bar` or `row` for smaller cards (see above) |
 | `gauge` | a half ring from `min` to `max` (0 and 100 when not set) with the value in it and `name` under it; `unit` instead of the entity's own; colours from `severity` (`green`, `yellow`, `red`: the value from which each starts) or `segments` (`from` and `color`). Without `needle` the ring fills up to the value in that value's colour (blue without colours); with `needle: true` the ring shows all colours and a needle points at the value |
+| `alarm-panel` | an `alarm_control_panel` as a tile with buttons: disarmed, the modes in `states` (`arm_home`, `arm_away`, `arm_night`, `arm_vacation`, `arm_custom_bypass`; default home and away, only those the alarm has); armed, arming, pending or triggered, one button to disarm. When the alarm asks for a code (its `code_format`), a keypad opens first (a keyboard for a text code); arming without one when Home Assistant says it needs none (`code_arm_required`). The code goes to Home Assistant with the action and is not kept; the keypad closes after 30 seconds without a touch |
 | `entities` | a list with name and state per line |
+| a group | a long press on a tile or a line whose entity is a group (a `group.*` helper, a light, switch or binary sensor group: its members are in the attribute `entity_id`) opens a window with its members, as Home Assistant's more-info window does: icon and state of each, a member that dropped out in orange, and a light, switch or fan among them switched with a tap. A plain tap opens it too when a tap would switch nothing (a `group.*` or a binary sensor group), and `tap_action` `more-info` ("Show a group's members" in the web interface) always does. `hold_action` `none` turns the long press off. The window closes with Close, after a minute without a touch, or when the screen dims |
 | `history-graph` | a line per entity over `hours_to_show` (default 24); one graph per unit; `name` and `color` per entity. Numbers only, on/off timelines are not drawn |
 | `statistics-graph` | Home Assistant's long-term statistics: `days_to_show` (30), `period` (`5minute`, `hour`, `day`, `week`, `month`), the first of `stat_types`, `chart_type: bar`; `change` (energy meters) is drawn as bars |
 | `sensor` with `graph: line` | the value and a small line over `hours_to_show` (`detail: 2` for six points an hour); without `graph` it is a tile |
@@ -203,8 +205,36 @@ shown. The file is watched: saving it rebuilds the screen.
 | `energy-date-selection`, `energy-compare` | not shown: the energy cards show today |
 | `markdown` | shown as plain text |
 | `grid`, `vertical-stack`, `horizontal-stack`, `conditional` | layout only; conditions are ignored |
+| `custom:stack-in-card`, `custom:vertical-stack-in-card` | drawn as a `vertical-stack`, or a `horizontal-stack` with `mode: horizontal` (`horizontal: true` for the second); each card in it is shown as above, one the Toon cannot show gets the note in its place |
 | `custom:toon-clock` | time and date; `"style": "analog"` for a clock with hands: on black (`"background": "card"` for the card colour), colours `dial_color` (the edge, and what the others follow), `hands_color`, `marks_color` (hours) and `minute_marks_color` (a colour name or `#rrggbb`), `"seconds": true` for a seconds hand. `"background": "black"` makes the digital clock black too |
 | anything else | shown as a tile (if it has `entity`) or a list (if it has `entities`), otherwise a note that it is not shown |
+
+### One dashboard for Home Assistant and the Toon: `retoon_card`
+
+A card can say what the Toon shows in its place. Home Assistant ignores the
+key, so the same dashboard keeps working in the browser.
+
+- `"retoon_card": { ... }`: the Toon draws this card instead, for example a
+  tile for a custom card, or for one of Home Assistant's cards that the Toon
+  cannot draw. The card's own size (`grid_options`) still applies; without
+  one, the size in `retoon_card` does.
+- `"retoon_card": false`: the card is not shown on the Toon and takes no
+  room there.
+
+This works for every card, also inside a stack. In YAML:
+
+```yaml
+type: custom:mushroom-light-card
+entity: light.kitchen
+retoon_card:
+  type: tile
+  entity: light.kitchen
+  features:
+    - type: light-brightness
+```
+
+The web interface shows such a card with the card the Toon draws, and opens
+it as JSON.
 
 ### Example: an EV charger
 

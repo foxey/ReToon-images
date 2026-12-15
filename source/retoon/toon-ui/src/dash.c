@@ -44,6 +44,7 @@ struct card {
 	cJSON *feat;			/* its settings in the card (in cfg) */
 	char sig[256];			/* the options the buttons were built for */
 	lv_obj_t *gauge, *needle;	/* a gauge card: its ring, its needle (or NULL) */
+	bool held;			/* a long press opened a window: skip the tap */
 	struct card *next;
 };
 
@@ -204,9 +205,9 @@ uint32_t dash_color(const char *name, uint32_t def)
 	return c ? c : def;
 }
 
-static uint32_t state_color(struct card *c, struct entity *e, const char *domain)
+static uint32_t state_color_cfg(cJSON *cfg, struct entity *e, const char *domain)
 {
-	uint32_t col = named_color(jstr(c->cfg, "color"));
+	uint32_t col = named_color(jstr(cfg, "color"));
 	cJSON *rgb = cJSON_GetObjectItemCaseSensitive(e->attr, "rgb_color");
 	const char *act;
 
@@ -250,6 +251,11 @@ static uint32_t state_color(struct card *c, struct entity *e, const char *domain
 	if (!strcmp(e->id, "toon.boiler_fault"))
 		return 0xf44336;
 	return 0xffc107;
+}
+
+static uint32_t state_color(struct card *c, struct entity *e, const char *domain)
+{
+	return state_color_cfg(c->cfg, e, domain);
 }
 
 static const char *default_icon(struct entity *e, const char *domain)
@@ -552,6 +558,248 @@ static bool ask_first(struct card *c, cJSON *ta, const char *domain, const char 
 	return true;
 }
 
+/* ---- a group's members ----------------------------------------------------- */
+
+/*
+ * A group (a group.* helper, a light, switch or binary sensor group...) has
+ * its members in the attribute entity_id. As in Home Assistant's more-info
+ * window, ReToon shows them in a window of their own: each with its icon and
+ * state, and a light, switch or fan among them switched with a tap. It opens
+ * with a long press on the card (Home Assistant's hold action), with
+ * tap_action "more-info", and with a plain tap when a tap would do nothing
+ * else (a group.* or a binary sensor group). Their states come in through a
+ * passing subscription (ha_follow) while the window is open.
+ */
+#define GROUP_MAX	48
+#define GROUP_IDLE_MS	60000	/* closes after a minute without a touch */
+
+static lv_obj_t *small_button(lv_obj_t *parent, const char *label, const lv_font_t *font);
+
+static struct {
+	lv_obj_t *win, *icon, *name, *state, *list;
+	lv_timer_t *timer;
+	uint32_t touched;
+	char ent[96], title[128];
+	int n;
+	char ids[GROUP_MAX][96];
+	lv_obj_t *row[GROUP_MAX], *ricon[GROUP_MAX], *rname[GROUP_MAX], *rstate[GROUP_MAX];
+} grp;
+
+static cJSON *group_members(struct entity *e, const char *domain)
+{
+	cJSON *ids = e ? cJSON_GetObjectItemCaseSensitive(e->attr, "entity_id") : NULL;
+
+	/* a scene's entity_id are the entities it sets, not members */
+	if (!cJSON_IsArray(ids) || !cJSON_GetArraySize(ids) || !strcmp(domain, "scene"))
+		return NULL;
+	return cJSON_IsString(cJSON_GetArrayItem(ids, 0)) ? ids : NULL;
+}
+
+static bool switchable(const char *domain)
+{
+	return !strcmp(domain, "light") || !strcmp(domain, "switch") || !strcmp(domain, "fan") ||
+	       !strcmp(domain, "input_boolean") || !strcmp(domain, "humidifier") ||
+	       !strcmp(domain, "siren");
+}
+
+static void group_close(void)
+{
+	if (!grp.win)
+		return;
+	if (grp.timer)
+		lv_timer_delete(grp.timer);
+	grp.timer = NULL;
+	lv_obj_delete_async(grp.win);
+	grp.win = NULL;
+	grp.n = 0;
+	ha_follow(NULL, 0);
+}
+
+static void group_row_update(lv_obj_t *icon, lv_obj_t *state, const char *id)
+{
+	struct entity *e = ent_get(id);
+	const char *ic = ent_str(e, "icon");
+	char domain[32], buf[160];
+
+	domain_of(id, domain, sizeof(domain));
+	set_text(icon, mdi(ic ? ic : default_icon(e, domain), "mdi:eye"));
+	lv_obj_set_style_text_color(icon, lv_color_hex(state_color_cfg(NULL, e, domain)), 0);
+	fmt_state(e, domain, buf, sizeof(buf));
+	set_text(state, buf);
+	/* a member that dropped out: a group leaves it out of its own state */
+	lv_obj_set_style_text_color(state, lv_color_hex(e->state && !strcmp(e->state, "unavailable") ?
+				    C_WARN : C_TEXT), 0);
+}
+
+static void group_refresh(void)
+{
+	struct entity *e = ent_get(grp.ent);
+	char buf[200], st[160], domain[32];
+	int off = 0;
+
+	domain_of(grp.ent, domain, sizeof(domain));
+	group_row_update(grp.icon, grp.state, grp.ent);
+	for (int i = 0; i < grp.n; i++) {
+		struct entity *m = ent_get(grp.ids[i]);
+		const char *name = ent_str(m, "friendly_name");
+
+		set_text(grp.rname[i], name ? name : grp.ids[i]);
+		group_row_update(grp.ricon[i], grp.rstate[i], grp.ids[i]);
+		if (m->state && !strcmp(m->state, "unavailable"))
+			off++;
+	}
+	fmt_state(e, domain, st, sizeof(st));
+	if (off)
+		snprintf(buf, sizeof(buf), tr("%s · %d members, %d unavailable"), st, grp.n, off);
+	else
+		snprintf(buf, sizeof(buf), tr("%s · %d members"), st, grp.n);
+	set_text(grp.state, buf);
+}
+
+static void group_tick(lv_timer_t *t)
+{
+	(void)t;
+	if (lv_tick_elaps(grp.touched) > GROUP_IDLE_MS) {
+		group_close();
+		return;
+	}
+	group_refresh();
+}
+
+static void on_group_close(lv_event_t *ev)
+{
+	(void)ev;
+	group_close();
+}
+
+static void on_group_touch(lv_event_t *ev)
+{
+	(void)ev;
+	grp.touched = lv_tick_get();
+}
+
+static void on_group_row(lv_event_t *ev)
+{
+	int i = (int)(intptr_t)lv_event_get_user_data(ev);
+	struct entity *m;
+	char domain[32];
+
+	grp.touched = lv_tick_get();
+	if (i < 0 || i >= grp.n)
+		return;
+	m = ent_get(grp.ids[i]);
+	domain_of(grp.ids[i], domain, sizeof(domain));
+	if (switchable(domain) && m->state && strcmp(m->state, "unavailable"))
+		ha_call("homeassistant", "toggle", grp.ids[i], NULL);
+}
+
+/* true: the window opened (the entity is a group) */
+static bool group_open(struct card *c)
+{
+	struct entity *e = c->ent[0] ? ent_get(c->ent) : NULL;
+	const char *name = jstr(c->cfg, "name"), *ids[GROUP_MAX];
+	char domain[32];
+	cJSON *list, *it;
+	lv_obj_t *btn;
+	int rh = S(56), y = 0;
+
+	if (!e)
+		return false;
+	domain_of(c->ent, domain, sizeof(domain));
+	if (!(list = group_members(e, domain)))
+		return false;
+	group_close();
+	if (!name)
+		name = ent_str(e, "friendly_name");
+	snprintf(grp.ent, sizeof(grp.ent), "%s", c->ent);
+	snprintf(grp.title, sizeof(grp.title), "%s", name ? name : c->ent);
+	grp.touched = lv_tick_get();
+
+	grp.win = lv_obj_create(lv_layer_top());
+	lv_obj_remove_style_all(grp.win);
+	lv_obj_set_size(grp.win, SCREEN_W, SCREEN_H);
+	lv_obj_set_style_bg_color(grp.win, lv_color_hex(C_BG), 0);
+	lv_obj_set_style_bg_opa(grp.win, LV_OPA_COVER, 0);
+	lv_obj_add_flag(grp.win, LV_OBJ_FLAG_CLICKABLE);
+	lv_obj_remove_flag(grp.win, LV_OBJ_FLAG_SCROLLABLE);
+	lv_obj_add_event_cb(grp.win, on_group_touch, LV_EVENT_PRESSED, NULL);
+
+	grp.icon = text(grp.win, i_small, C_MUTED, "");
+	lv_obj_set_pos(grp.icon, S(24), S(22));
+	grp.name = text(grp.win, f_head, C_TEXT, grp.title);
+	lv_label_set_long_mode(grp.name, LV_LABEL_LONG_DOT);
+	lv_obj_set_width(grp.name, SCREEN_W - S(84) - S(210));
+	lv_obj_set_pos(grp.name, S(76), S(12));
+	grp.state = text(grp.win, f_small, C_MUTED, "");
+	lv_label_set_long_mode(grp.state, LV_LABEL_LONG_DOT);
+	lv_obj_set_width(grp.state, SCREEN_W - S(84) - S(210));
+	lv_obj_set_pos(grp.state, S(76), S(50));
+	btn = small_button(grp.win, tr("Close"), f_body);
+	lv_obj_set_size(btn, S(170), S(52));
+	lv_obj_set_pos(btn, SCREEN_W - S(24) - S(170), S(14));
+	lv_obj_add_event_cb(btn, on_group_close, LV_EVENT_CLICKED, NULL);
+
+	grp.list = lv_obj_create(grp.win);
+	lv_obj_remove_style_all(grp.list);
+	lv_obj_set_size(grp.list, SCREEN_W - S(32), SCREEN_H - S(92));
+	lv_obj_set_pos(grp.list, S(16), S(88));
+	lv_obj_set_scroll_dir(grp.list, LV_DIR_VER);
+	lv_obj_add_event_cb(grp.list, on_group_touch, LV_EVENT_PRESSED, NULL);
+
+	grp.n = 0;
+	cJSON_ArrayForEach(it, list) {
+		char md[32];
+		lv_obj_t *r;
+
+		if (!cJSON_IsString(it) || grp.n >= GROUP_MAX)
+			continue;
+		snprintf(grp.ids[grp.n], sizeof(grp.ids[0]), "%s", it->valuestring);
+		ids[grp.n] = grp.ids[grp.n];
+		domain_of(it->valuestring, md, sizeof(md));
+		r = grp.row[grp.n] = box(grp.list, SCREEN_W - S(32), rh);
+		lv_obj_set_pos(r, 0, y);
+		lv_obj_set_style_radius(r, S(10), 0);
+		if (switchable(md)) {
+			lv_obj_add_flag(r, LV_OBJ_FLAG_CLICKABLE);
+			lv_obj_set_style_bg_color(r, lv_color_hex(C_CARD_HI), LV_STATE_PRESSED);
+			lv_obj_set_style_bg_opa(r, LV_OPA_COVER, LV_STATE_PRESSED);
+			lv_obj_add_event_cb(r, on_group_row, LV_EVENT_CLICKED, (void *)(intptr_t)grp.n);
+		}
+		lv_obj_add_flag(r, LV_OBJ_FLAG_EVENT_BUBBLE);
+		grp.ricon[grp.n] = text(r, i_small, C_MUTED, "");
+		lv_obj_align(grp.ricon[grp.n], LV_ALIGN_LEFT_MID, S(8), 0);
+		grp.rname[grp.n] = text(r, f_body, C_TEXT, "");
+		lv_label_set_long_mode(grp.rname[grp.n], LV_LABEL_LONG_DOT);
+		lv_obj_set_width(grp.rname[grp.n], (SCREEN_W - S(32)) * 6 / 10 - S(60));
+		lv_obj_align(grp.rname[grp.n], LV_ALIGN_LEFT_MID, S(60), 0);
+		grp.rstate[grp.n] = text(r, f_body, C_TEXT, "");
+		lv_label_set_long_mode(grp.rstate[grp.n], LV_LABEL_LONG_DOT);
+		lv_obj_set_width(grp.rstate[grp.n], (SCREEN_W - S(32)) * 4 / 10 - S(16));
+		lv_obj_set_style_text_align(grp.rstate[grp.n], LV_TEXT_ALIGN_RIGHT, 0);
+		lv_obj_align(grp.rstate[grp.n], LV_ALIGN_RIGHT_MID, -S(12), 0);
+		y += rh;
+		grp.n++;
+	}
+	ha_follow(ids, grp.n);
+	group_refresh();
+	grp.timer = lv_timer_create(group_tick, 1000, NULL);
+	return true;
+}
+
+/* a long press: Home Assistant's hold_action, more-info by default; for
+   ReToon only a group's window (anything else has no window here) */
+static void on_hold(lv_event_t *ev)
+{
+	struct card *c = lv_event_get_user_data(ev);
+	cJSON *ha = cJSON_GetObjectItemCaseSensitive(c->cfg, "hold_action");
+	const char *action = jstr(ha, "action");
+
+	if (action && strcmp(action, "more-info"))
+		return;
+	if (group_open(c))
+		c->held = true;		/* the release after it is no tap */
+}
+
 static void do_tap(struct card *c)
 {
 	cJSON *ta = cJSON_GetObjectItemCaseSensitive(c->cfg, "tap_action");
@@ -562,6 +810,8 @@ static void do_tap(struct card *c)
 	if (c->ent[0])
 		domain_of(c->ent, domain, sizeof(domain));
 	if (action && !strcmp(action, "none"))
+		return;
+	if (action && !strcmp(action, "more-info") && group_open(c))
 		return;
 	if (action && !strcmp(action, "navigate")) {
 		const char *path = jstr(ta, "navigation_path"), *last;
@@ -607,6 +857,9 @@ static void do_tap(struct card *c)
 		ha_call(d, strchr(svc, '.') + 1, ent, data ? cJSON_Duplicate(data, 1) : NULL);
 		return;
 	}
+	/* a group that a tap would not switch: its members */
+	if (!action && !switchable(domain) && strcmp(domain, "media_player") && group_open(c))
+		return;
 	if (!e || !e->state || !strcmp(e->state, "unavailable"))
 		return;
 	s = e->state;
@@ -629,7 +882,13 @@ static void do_tap(struct card *c)
 
 static void on_tap(lv_event_t *ev)
 {
-	do_tap(lv_event_get_user_data(ev));
+	struct card *c = lv_event_get_user_data(ev);
+
+	if (c->held) {
+		c->held = false;
+		return;
+	}
+	do_tap(c);
 }
 
 static void on_slider(lv_event_t *ev)
@@ -674,6 +933,273 @@ static void on_slider(lv_event_t *ev)
 	}
 }
 
+/*
+ * A card's own config for the Toon: "retoon_card": { ... } on a card is
+ * drawn instead of the card (a custom card, or a card ReToon cannot draw,
+ * can say what the Toon shows), and "retoon_card": false leaves the card
+ * off the Toon. Home Assistant ignores the key.
+ */
+static cJSON *toon_cfg(cJSON *cfg)
+{
+	cJSON *o = cJSON_GetObjectItemCaseSensitive(cfg, "retoon_card");
+
+	return cJSON_IsObject(o) ? o : cfg;
+}
+
+static bool toon_hidden(cJSON *cfg)
+{
+	return cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(cfg, "retoon_card"));
+}
+
+/* ---- alarm panels ------------------------------------------------------ */
+
+static lv_obj_t *small_button(lv_obj_t *parent, const char *label, const lv_font_t *font);
+static bool is_type(cJSON *cfg, const char *t);
+
+/*
+ * Home Assistant's alarm_control_panel: its modes as buttons (the tile
+ * feature "alarm-modes" with its "modes", and the "alarm-panel" card with
+ * its "states"), and while it is armed one button to disarm it. When the
+ * alarm asks for a code (its code_format), a keypad comes first; the code
+ * goes to Home Assistant with the action and is not kept or logged.
+ */
+static const struct alarm_mode {
+	const char *mode, *arm, *service, *label;
+	int bit;			/* in supported_features; 0: disarm */
+} alarm_modes[] = {
+	{ "armed_home", "arm_home", "alarm_arm_home", "Home", 1 },
+	{ "armed_away", "arm_away", "alarm_arm_away", "Away", 2 },
+	{ "armed_night", "arm_night", "alarm_arm_night", "Night", 4 },
+	{ "armed_vacation", "arm_vacation", "alarm_arm_vacation", "Vacation", 32 },
+	{ "armed_custom_bypass", "arm_custom_bypass", "alarm_arm_custom_bypass", "Custom", 16 },
+	{ "disarmed", "disarm", "alarm_disarm", "Disarm", 0 },
+};
+#define N_ALARM_MODES	(int)(sizeof(alarm_modes) / sizeof(alarm_modes[0]))
+
+/* "armed_home" or "arm_home" */
+static int alarm_mode(const char *s)
+{
+	for (int i = 0; s && i < N_ALARM_MODES; i++)
+		if (!strcmp(s, alarm_modes[i].mode) || !strcmp(s, alarm_modes[i].arm))
+			return i;
+	return -1;
+}
+
+/* the buttons for now: disarmed (or not known yet) the modes to arm,
+   armed, arming, pending or triggered only Disarm */
+static cJSON *alarm_options(struct card *c, struct entity *e)
+{
+	static cJSON *list;
+	cJSON *want = c->feat ? cJSON_GetObjectItemCaseSensitive(c->feat, "modes") : NULL;
+	cJSON *sf = cJSON_GetObjectItemCaseSensitive(e->attr, "supported_features"), *w;
+	bool panel = c->feat == c->cfg;	/* the alarm-panel card */
+	bool used[N_ALARM_MODES] = { false };
+
+	cJSON_Delete(list);
+	list = cJSON_CreateArray();
+	if (e->state && !is_unknown(e->state) && strcmp(e->state, "disarmed")) {
+		cJSON_AddItemToArray(list, cJSON_CreateString("disarmed"));
+		return list;
+	}
+	if (panel)
+		want = cJSON_GetObjectItemCaseSensitive(c->cfg, "states");
+	if (!cJSON_IsArray(want) || !cJSON_GetArraySize(want)) {
+		/* as Home Assistant: the card arms home and away, the tile
+		   feature every mode the alarm has */
+		want = NULL;
+		for (int i = 0; i < N_ALARM_MODES; i++)
+			if (alarm_modes[i].bit && (cJSON_IsNumber(sf) ? !panel && (sf->valueint & alarm_modes[i].bit) :
+						   alarm_modes[i].bit <= 2))
+				used[i] = true;
+		if (panel)
+			used[0] = used[1] = true;
+	}
+	cJSON_ArrayForEach(w, want) {
+		int i = alarm_mode(cJSON_IsString(w) ? w->valuestring : NULL);
+
+		if (i >= 0 && alarm_modes[i].bit)
+			used[i] = true;
+	}
+	for (int i = 0; i < N_ALARM_MODES; i++)
+		if (used[i] && (!cJSON_IsNumber(sf) || (sf->valueint & alarm_modes[i].bit)))
+			cJSON_AddItemToArray(list, cJSON_CreateString(alarm_modes[i].mode));
+	return list;
+}
+
+static lv_obj_t *kp_win, *kp_ta;
+static lv_timer_t *kp_timer;
+static char kp_ent[96];
+static int kp_mode;
+
+static void keypad_close(void)
+{
+	if (!kp_win)
+		return;
+	lv_textarea_set_text(kp_ta, "");
+	if (kp_timer)
+		lv_timer_delete(kp_timer);
+	kp_timer = NULL;
+	lv_obj_delete_async(kp_win);
+	kp_win = kp_ta = NULL;
+}
+
+static void keypad_send(void)
+{
+	const char *code = lv_textarea_get_text(kp_ta);
+	cJSON *d;
+
+	if (!code || !code[0])
+		return;
+	d = cJSON_CreateObject();
+	cJSON_AddStringToObject(d, "code", code);
+	ha_call("alarm_control_panel", alarm_modes[kp_mode].service, kp_ent, d);
+	keypad_close();
+}
+
+/* nothing typed for a while: the keypad goes, and what was typed with it */
+static void keypad_timeout(lv_timer_t *t)
+{
+	(void)t;
+	kp_timer = NULL;	/* a one-shot timer deletes itself */
+	keypad_close();
+}
+
+static void keypad_touched(void)
+{
+	if (kp_timer)
+		lv_timer_reset(kp_timer);
+}
+
+static void on_keypad(lv_event_t *ev)
+{
+	lv_obj_t *bm = lv_event_get_target(ev);
+	const char *k = lv_buttonmatrix_get_button_text(bm, lv_buttonmatrix_get_selected_button(bm));
+
+	keypad_touched();
+	if (!k)
+		return;
+	if (!strcmp(k, "OK"))
+		keypad_send();
+	else if (k[0] >= '0' && k[0] <= '9' && !k[1])
+		lv_textarea_add_char(kp_ta, k[0]);
+	else
+		lv_textarea_set_text(kp_ta, "");
+}
+
+static void on_keyboard(lv_event_t *ev)
+{
+	lv_event_code_t code = lv_event_get_code(ev);
+
+	keypad_touched();
+	if (code == LV_EVENT_READY)
+		keypad_send();
+	else if (code == LV_EVENT_CANCEL)
+		keypad_close();
+}
+
+static void on_keypad_cancel(lv_event_t *ev)
+{
+	(void)ev;
+	keypad_close();
+}
+
+static void keypad_open(struct card *c, int mode, bool digits)
+{
+	static const char *map[] = { "1", "2", "3", "\n", "4", "5", "6", "\n", "7", "8", "9", "\n",
+				     "", "0", "OK", "" };
+	struct entity *e = ent_get(c->ent);
+	const char *name = jstr(c->cfg, "name");
+	lv_obj_t *l, *b;
+	char buf[160];
+
+	keypad_close();
+	if (!name)
+		name = ent_str(e, "friendly_name");
+	snprintf(kp_ent, sizeof(kp_ent), "%s", c->ent);
+	kp_mode = mode;
+	map[12] = tr("Clear code");
+
+	kp_win = lv_obj_create(lv_layer_top());
+	lv_obj_remove_style_all(kp_win);
+	lv_obj_set_size(kp_win, SCREEN_W, SCREEN_H);
+	lv_obj_set_style_bg_color(kp_win, lv_color_hex(C_BG), 0);
+	lv_obj_set_style_bg_opa(kp_win, LV_OPA_COVER, 0);
+	lv_obj_add_flag(kp_win, LV_OBJ_FLAG_CLICKABLE);
+	lv_obj_remove_flag(kp_win, LV_OBJ_FLAG_SCROLLABLE);
+
+	snprintf(buf, sizeof(buf), "%s: %s", name ? name : c->ent, tr(alarm_modes[mode].label));
+	l = text(kp_win, f_head, C_TEXT, buf);
+	lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
+	lv_obj_set_width(l, SCREEN_W - S(48) - S(190));
+	lv_obj_set_pos(l, S(24), S(20));
+	b = small_button(kp_win, tr("Cancel"), f_body);
+	lv_obj_set_size(b, S(170), S(52));
+	lv_obj_set_pos(b, SCREEN_W - S(24) - S(170), S(10));
+	lv_obj_add_event_cb(b, on_keypad_cancel, LV_EVENT_CLICKED, NULL);
+
+	kp_ta = lv_textarea_create(kp_win);
+	lv_textarea_set_one_line(kp_ta, true);
+	lv_textarea_set_password_mode(kp_ta, true);
+	lv_textarea_set_password_show_time(kp_ta, 0);
+	lv_textarea_set_max_length(kp_ta, 32);
+	lv_obj_set_scrollbar_mode(kp_ta, LV_SCROLLBAR_MODE_OFF);
+	lv_textarea_set_placeholder_text(kp_ta, tr("Code"));
+	lv_obj_set_style_text_font(kp_ta, f_head, 0);
+	lv_obj_set_style_text_align(kp_ta, LV_TEXT_ALIGN_CENTER, 0);
+	lv_obj_set_size(kp_ta, S(400), S(56));
+	lv_obj_align(kp_ta, LV_ALIGN_TOP_MID, 0, S(76));
+	lv_obj_add_state(kp_ta, LV_STATE_FOCUSED);
+
+	if (digits) {
+		lv_obj_t *bm = lv_buttonmatrix_create(kp_win);
+
+		lv_buttonmatrix_set_map(bm, map);
+		lv_obj_set_size(bm, S(420), SCREEN_H - S(150) - S(12));
+		lv_obj_align(bm, LV_ALIGN_BOTTOM_MID, 0, -S(12));
+		lv_obj_set_style_bg_opa(bm, LV_OPA_TRANSP, 0);
+		lv_obj_set_style_border_width(bm, 0, 0);
+		lv_obj_set_style_pad_all(bm, 0, 0);
+		lv_obj_set_style_pad_row(bm, S(10), 0);
+		lv_obj_set_style_pad_column(bm, S(10), 0);
+		lv_obj_set_style_bg_color(bm, lv_color_hex(C_CARD_HI), LV_PART_ITEMS);
+		lv_obj_set_style_bg_color(bm, lv_color_hex(C_ACCENT), LV_PART_ITEMS | LV_STATE_PRESSED);
+		lv_obj_set_style_text_color(bm, lv_color_hex(C_TEXT), LV_PART_ITEMS);
+		lv_obj_set_style_text_font(bm, f_mid, LV_PART_ITEMS);
+		lv_obj_set_style_radius(bm, S(10), LV_PART_ITEMS);
+		lv_obj_set_style_shadow_width(bm, 0, LV_PART_ITEMS);
+		lv_obj_set_style_border_width(bm, 0, LV_PART_ITEMS);
+		lv_obj_add_event_cb(bm, on_keypad, LV_EVENT_VALUE_CHANGED, NULL);
+	} else {
+		lv_obj_t *kb = lv_keyboard_create(kp_win);
+
+		lv_obj_set_size(kb, SCREEN_W, S(350));
+		lv_obj_align(kb, LV_ALIGN_BOTTOM_MID, 0, 0);
+		lv_obj_set_style_text_font(kb, f_head, 0);
+		lv_keyboard_set_textarea(kb, kp_ta);
+		lv_obj_add_event_cb(kb, on_keyboard, LV_EVENT_READY, NULL);
+		lv_obj_add_event_cb(kb, on_keyboard, LV_EVENT_CANCEL, NULL);
+		lv_obj_add_event_cb(kb, on_keyboard, LV_EVENT_VALUE_CHANGED, NULL);
+	}
+	kp_timer = lv_timer_create(keypad_timeout, 30 * 1000, NULL);
+	lv_timer_set_repeat_count(kp_timer, 1);
+}
+
+static void alarm_do(struct card *c, const char *opt)
+{
+	struct entity *e = ent_get(c->ent);
+	const char *fmt = ent_str(e, "code_format");
+	int i = alarm_mode(opt);
+
+	if (i < 0)
+		return;
+	/* arming without a code when Home Assistant says it needs none */
+	if (fmt && fmt[0] && (!alarm_modes[i].bit ||
+			      !cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(e->attr, "code_arm_required"))))
+		keypad_open(c, i, !strcmp(fmt, "number"));
+	else
+		ha_call("alarm_control_panel", alarm_modes[i].service, c->ent, NULL);
+}
+
 static void on_option(lv_event_t *ev)
 {
 	struct card *c = lv_event_get_user_data(ev);
@@ -683,7 +1209,10 @@ static void on_option(lv_event_t *ev)
 	char domain[32];
 
 	domain_of(c->ent, domain, sizeof(domain));
-	if (!strcmp(c->feature, "climate-hvac-modes")) {
+	if (!strcmp(c->feature, "alarm-modes")) {
+		cJSON_Delete(d);
+		alarm_do(c, opt);
+	} else if (!strcmp(c->feature, "climate-hvac-modes")) {
 		cJSON_AddStringToObject(d, "hvac_mode", opt);
 		ha_call("climate", "set_hvac_mode", c->ent, d);
 	} else if (!strcmp(c->feature, "climate-fan-modes")) {
@@ -854,7 +1383,9 @@ static const char *feature_list_key(const char *feature)
 	       !strcmp(feature, "climate-preset-modes") ? "preset_modes" :
 	       !strcmp(feature, "fan-preset-modes") ? "preset_modes" :
 	       !strcmp(feature, "climate-fan-modes") ? "fan_modes" :
-	       !strcmp(feature, "climate-swing-modes") ? "swing_modes" : "options";
+	       !strcmp(feature, "climate-swing-modes") ? "swing_modes" :
+	       /* an alarm's modes: alarm_options() picks them */
+	       !strcmp(feature, "alarm-modes") ? "" : "options";
 }
 
 #define MAX_OPTIONS	5
@@ -941,7 +1472,9 @@ static void set_options(struct card *c, cJSON *options, const char *current)
 			snprintf(label, sizeof(label), "%s", list[i]);
 			/* the Toon's own option lists (toon.boiler_connection) in the
 			   screen's language; another select keeps its options as written */
-			if ((!strncmp(c->feature, "climate-", 8) || !strncmp(c->ent, "toon.", 5)) &&
+			if (!strcmp(c->feature, "alarm-modes") && alarm_mode(list[i]) >= 0) {
+				snprintf(label, sizeof(label), "%s", tr(alarm_modes[alarm_mode(list[i])].label));
+			} else if ((!strncmp(c->feature, "climate-", 8) || !strncmp(c->ent, "toon.", 5)) &&
 			    state_text(list[i])) {
 				snprintf(label, sizeof(label), "%s", state_text(list[i]));
 			} else if (!strncmp(c->feature, "climate-", 8)) {
@@ -1107,6 +1640,8 @@ static void card_update(void *user)
 				    ent_str(e, "swing_mode"));
 		else if (!strcmp(c->feature, "cover-open-close"))
 			set_options(c, cover_buttons(), NULL);
+		else if (!strcmp(c->feature, "alarm-modes"))
+			set_options(c, alarm_options(c, e), e->state);
 		else
 			set_options(c, cJSON_GetObjectItemCaseSensitive(e->attr, "options"), e->state);
 	}
@@ -1272,7 +1807,8 @@ static bool known_feature(const char *t)
 		     !strcmp(t, "target-temperature") || !strcmp(t, "select-options") ||
 		     !strcmp(t, "climate-hvac-modes") || !strcmp(t, "climate-preset-modes") ||
 		     !strcmp(t, "climate-fan-modes") || !strcmp(t, "climate-swing-modes") ||
-		     !strcmp(t, "fan-preset-modes") || !strcmp(t, "fan-speed"));
+		     !strcmp(t, "fan-preset-modes") || !strcmp(t, "fan-speed") ||
+		     !strcmp(t, "alarm-modes"));
 }
 
 /* a tile's own text size ("small", "normal", "large", "x-large"; our own option) */
@@ -1297,6 +1833,13 @@ static lv_obj_t *tile(lv_obj_t *parent, cJSON *cfg, const char *entity, int w)
 	int dy = (TILE_H - S(66)) / 2;	/* laid out for 66: the middle of the real height */
 	lv_obj_t *o;
 
+	/* the alarm-panel card: a tile with the alarm's buttons, its own
+	   settings ("states") in the card */
+	if (is_type(cfg, "alarm-panel")) {
+		c->feature = "alarm-modes";
+		c->feat = cfg;
+		h += FEAT_H - 4;
+	}
 	cJSON_ArrayForEach(f, cJSON_GetObjectItemCaseSensitive(cfg, "features"))
 		if (known_feature(jstr(f, "type")) && !c->feature) {
 			c->feature = jstr(f, "type");
@@ -1307,6 +1850,7 @@ static lv_obj_t *tile(lv_obj_t *parent, cJSON *cfg, const char *entity, int w)
 	lv_obj_add_flag(c->root, LV_OBJ_FLAG_CLICKABLE);
 	lv_obj_set_style_bg_color(c->root, lv_color_hex(C_CARD_HI), LV_STATE_PRESSED);
 	lv_obj_add_event_cb(c->root, on_tap, LV_EVENT_CLICKED, c);
+	lv_obj_add_event_cb(c->root, on_hold, LV_EVENT_LONG_PRESSED, c);
 
 	c->icon_bg = box(c->root, S(44), S(44));
 	lv_obj_set_pos(c->icon_bg, S(11), S(11) + dy);
@@ -1918,6 +2462,7 @@ static lv_obj_t *entities(lv_obj_t *parent, cJSON *cfg, int w)
 		lv_obj_set_style_bg_color(c->root, lv_color_hex(C_CARD_HI), LV_STATE_PRESSED);
 		lv_obj_set_style_bg_opa(c->root, LV_OPA_COVER, LV_STATE_PRESSED);
 		lv_obj_add_event_cb(c->root, on_tap, LV_EVENT_CLICKED, c);
+		lv_obj_add_event_cb(c->root, on_hold, LV_EVENT_LONG_PRESSED, c);
 		c->icon = text(c->root, i_small, C_MUTED, "");
 		lv_obj_align(c->icon, LV_ALIGN_LEFT_MID, S(16), 0);
 		c->name = text(c->root, f_body, C_TEXT, "");
@@ -2163,17 +2708,50 @@ static lv_obj_t *unsupported(lv_obj_t *parent, const char *type, int w)
 static lv_obj_t *make_card(lv_obj_t *parent, cJSON *cfg, int w);
 
 /* cards next to or under each other */
+/*
+ * The custom cards that only hold others in one frame, drawn like
+ * Home Assistant's own stacks: custom:stack-in-card ("mode": vertical or
+ * horizontal) and custom:vertical-stack-in-card ("horizontal": true).
+ * 1: vertical, 2: horizontal, 0: neither (or no cards in it).
+ */
+static int stack_in_card(cJSON *cfg)
+{
+	const char *type = jstr(cfg, "type"), *mode = jstr(cfg, "mode");
+
+	if (!type || !cJSON_IsArray(cJSON_GetObjectItemCaseSensitive(cfg, "cards")))
+		return 0;
+	if (!strcmp(type, "custom:stack-in-card"))
+		return mode && !strcmp(mode, "horizontal") ? 2 : 1;
+	if (!strcmp(type, "custom:vertical-stack-in-card"))
+		return cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(cfg, "horizontal")) ? 2 : 1;
+	return 0;
+}
+
+/* the cards of a stack or grid card, per_row in a row, placed here and not
+   by a flex layout: a section measures the stack right after it is made,
+   and a flex layout's height is not always settled by then (a stack then
+   came out one card high, and the next card covered the rest) */
 static lv_obj_t *stack(lv_obj_t *parent, cJSON *cfg, int w, int per_row)
 {
 	cJSON *list = cJSON_GetObjectItemCaseSensitive(cfg, "cards"), *it;
-	lv_obj_t *root = box(parent, w, LV_SIZE_CONTENT);
-	int cw = (w - (per_row - 1) * GAP) / per_row;
+	lv_obj_t *root = box(parent, w, 0), *o;
+	int cw = (w - (per_row - 1) * GAP) / per_row, n = 0, y = 0, rowh = 0;
 
-	lv_obj_set_flex_flow(root, LV_FLEX_FLOW_ROW_WRAP);
-	lv_obj_set_style_pad_row(root, GAP, 0);
-	lv_obj_set_style_pad_column(root, GAP, 0);
-	cJSON_ArrayForEach(it, list)
-		make_card(root, it, cw);
+	cJSON_ArrayForEach(it, list) {
+		int col = n % per_row;
+
+		if (!(o = make_card(root, it, cw)))
+			continue;
+		if (n && !col) {
+			y += rowh + GAP;
+			rowh = 0;
+		}
+		lv_obj_update_layout(o);
+		lv_obj_set_pos(o, col * (cw + GAP), y);
+		rowh = LV_MAX(rowh, lv_obj_get_height(o));
+		n++;
+	}
+	lv_obj_set_height(root, n ? y + rowh : 0);
 	return root;
 }
 
@@ -2393,10 +2971,15 @@ static void gauge_update(struct card *c, struct entity *e)
 
 static lv_obj_t *make_card(lv_obj_t *parent, cJSON *cfg, int w)
 {
-	const char *type = jstr(cfg, "type"), *ent = jstr(cfg, "entity");
+	const char *type, *ent;
 	lv_obj_t *o;
 	cJSON *n;
 
+	if (!cfg || toon_hidden(cfg))
+		return NULL;
+	cfg = toon_cfg(cfg);
+	type = jstr(cfg, "type");
+	ent = jstr(cfg, "entity");
 	if (!type)
 		type = "";
 	if ((o = energy_card(parent, cfg, type, w)))
@@ -2422,13 +3005,17 @@ static lv_obj_t *make_card(lv_obj_t *parent, cJSON *cfg, int w)
 	}
 	if (!strcmp(type, "gauge") && ent)
 		return gauge(parent, cfg, ent, w);
+	if (!strcmp(type, "alarm-panel") && ent)
+		return tile(parent, cfg, ent, w);
 	if (!strcmp(type, "markdown"))
 		return markdown(parent, cfg, w);
 	if (!strcmp(type, "vertical-stack"))
 		return stack(parent, cfg, w, 1);
-	if (!strcmp(type, "horizontal-stack"))
+	if (!strcmp(type, "horizontal-stack") || stack_in_card(cfg) == 2)
 		return stack(parent, cfg, w, LV_CLAMP(1, cJSON_GetArraySize(
 			cJSON_GetObjectItemCaseSensitive(cfg, "cards")), 4));
+	if (stack_in_card(cfg) == 1)
+		return stack(parent, cfg, w, 1);
 	if (!strcmp(type, "grid")) {
 		n = cJSON_GetObjectItemCaseSensitive(cfg, "columns");
 		return stack(parent, cfg, w, cJSON_IsNumber(n) ? LV_CLAMP(1, n->valueint, 6) : 3);
@@ -2472,16 +3059,20 @@ static bool recording;
 
 static void record(lv_obj_t *o, cJSON *cfg)
 {
-	if (recording && o && nrecs < MAX_RECS)
+	/* a card hidden by "retoon_card": false is kept too, under the rest */
+	if (recording && (o || (cfg && toon_hidden(cfg))) && nrecs < MAX_RECS)
 		recs[nrecs++] = (struct rec){ o, cfg };
 }
 
+/* its size from the card itself, else from its retoon_card */
 static cJSON *grid_value(cJSON *cfg, const char *key, const char *old)
 {
 	cJSON *v = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(cfg, "grid_options"), key);
 
 	if (!v)
 		v = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(cfg, "layout_options"), old);
+	if (!v && toon_cfg(cfg) != cfg)
+		v = grid_value(toon_cfg(cfg), key, old);
 	return v;
 }
 
@@ -2489,14 +3080,15 @@ static cJSON *grid_value(cJSON *cfg, const char *key, const char *old)
 static int card_columns(cJSON *cfg)
 {
 	cJSON *c = grid_value(cfg, "columns", "grid_columns");
-	const char *type = jstr(cfg, "type");
+	const char *type = jstr(toon_cfg(cfg), "type");
 
 	if (cJSON_IsNumber(c))
 		return LV_CLAMP(1, c->valueint, 12);
 	if (cJSON_IsString(c))		/* "full" */
 		return 12;
 	if (type && (!strcmp(type, "tile") || !strcmp(type, "button") || !strcmp(type, "entity") ||
-		     !strcmp(type, "sensor") || !strcmp(type, "light") || !strcmp(type, "gauge")))
+		     !strcmp(type, "sensor") || !strcmp(type, "light") || !strcmp(type, "gauge") ||
+		     !strcmp(type, "alarm-panel")))
 		return 6;
 	return 12;
 }
@@ -2511,13 +3103,14 @@ static int card_rows(cJSON *cfg)
 
 static bool is_type(cJSON *cfg, const char *t)
 {
-	const char *type = jstr(cfg, "type");
+	const char *type = jstr(toon_cfg(cfg), "type");
 
 	return type && !strcmp(type, t);
 }
 
 static bool is_graph(cJSON *cfg)
 {
+	cfg = toon_cfg(cfg);
 	return is_type(cfg, "history-graph") || is_type(cfg, "statistics-graph") ||
 	       energy_is_graph(jstr(cfg, "type")) ||
 	       (is_type(cfg, "sensor") && jstr(cfg, "graph") && !strcmp(jstr(cfg, "graph"), "line"));
@@ -2526,12 +3119,14 @@ static bool is_graph(cJSON *cfg)
 /* the big thermostat, which can be made last to end level with its neighbours */
 static bool is_dial(cJSON *cfg)
 {
+	cfg = toon_cfg(cfg);
 	return is_type(cfg, "thermostat") && (!jstr(cfg, "style") || !strcmp(jstr(cfg, "style"), "dial"));
 }
 
 /* the cards that grow to the rows they are given (fit_h) */
 static bool fills_rows(cJSON *cfg)
 {
+	cfg = toon_cfg(cfg);
 	return is_dial(cfg) || is_type(cfg, "custom:toon-clock") || is_type(cfg, "gauge") ||
 	       (is_type(cfg, "thermostat") && jstr(cfg, "style") &&
 		(!strcmp(jstr(cfg, "style"), "compact") || !strcmp(jstr(cfg, "style"), "classic")));
@@ -2605,8 +3200,11 @@ static void section_add(lv_obj_t *sec, lv_obj_t *o, cJSON *cfg)
 	struct gsec *g = lv_obj_get_user_data(sec);
 	struct gitem *it;
 
-	if (!o || g->n >= MAX_ITEMS)
+	if (!o || g->n >= MAX_ITEMS) {
+		if (!o)
+			record(NULL, cfg);
 		return;
+	}
 	record(o, cfg);
 	it = &g->it[g->n++];
 	it->o = o;
@@ -2910,11 +3508,16 @@ static void convert_view(cJSON *view, lv_obj_t *page)
 		int x, y, w, h;
 		uint16_t mask;
 
+		if (!r->o)
+			continue;
 		lv_obj_get_coords(r->o, &a);
 		x = LV_CLAMP(0, ((a.x1 - pa.x1) * GRID_COLS + pw / 2) / pw, GRID_COLS - 1);
 		w = LV_CLAMP(1, ((lv_area_get_width(&a) + GAP) * GRID_COLS + pw / 2) / pw, GRID_COLS - x);
 		y = LV_CLAMP(0, (a.y1 - pa.y1 + rh / 2) / rh, MAX_ROWS - 1);
-		h = LV_CLAMP(1, (lv_area_get_height(&a) + GAP + rh / 2) / rh, 16);
+		/* enough rows for all of it: the grid gives a card exactly its
+		   rows, so rounding down covered the bottom of a stack or list
+		   with the next card (a few pixels over a row may go) */
+		h = LV_CLAMP(1, (lv_area_get_height(&a) + GAP + rh - 1 - S(6)) / rh, 16);
 		mask = (uint16_t)(((1u << w) - 1) << x);
 		for (bool free = false; !free && y + h <= MAX_ROWS; ) {
 			free = true;
@@ -2941,6 +3544,27 @@ static void convert_view(cJSON *view, lv_obj_t *page)
 		cJSON_AddNumberToObject(pos, "y", y);
 		cJSON_AddNumberToObject(pos, "w", w);
 		cJSON_AddNumberToObject(pos, "h", h);
+		cJSON_AddItemToArray(list, c);
+	}
+	/* the hidden cards: one row each below the others, for the editor */
+	int bottom = MAX_ROWS;
+
+	while (bottom > 0 && !used[bottom - 1])
+		bottom--;
+	for (int i = 0; i < nrecs; i++) {
+		cJSON *c, *pos;
+
+		if (recs[i].o)
+			continue;
+		c = cJSON_Duplicate(recs[i].cfg, true);
+		cJSON_DeleteItemFromObjectCaseSensitive(c, "grid_options");
+		cJSON_DeleteItemFromObjectCaseSensitive(c, "layout_options");
+		cJSON_DeleteItemFromObjectCaseSensitive(c, "position");
+		pos = cJSON_AddObjectToObject(c, "position");
+		cJSON_AddNumberToObject(pos, "x", 0);
+		cJSON_AddNumberToObject(pos, "y", LV_MIN(bottom++, MAX_ROWS - 1));
+		cJSON_AddNumberToObject(pos, "w", GRID_COLS / 2);
+		cJSON_AddNumberToObject(pos, "h", 1);
 		cJSON_AddItemToArray(list, c);
 	}
 	nrecs = 0;
@@ -3165,6 +3789,8 @@ static void on_shield(lv_event_t *ev)
 
 bool dash_dim(bool on)
 {
+	if (on)
+		group_close();	/* not left open on the dimmed screen */
 	if (!on) {
 		if (dimpage)
 			lv_obj_add_flag(dimpage, LV_OBJ_FLAG_HIDDEN);
@@ -3426,6 +4052,7 @@ void dash_load(void)
 	int vi = 0;
 	bool was_dimmed = dimpage && !lv_obj_has_flag(dimpage, LV_OBJ_FLAG_HIDDEN);
 
+	group_close();
 	theme_read();
 	theme_apply();
 	lv_obj_set_style_bg_color(lv_screen_active(), lv_color_hex(C_BG), 0);

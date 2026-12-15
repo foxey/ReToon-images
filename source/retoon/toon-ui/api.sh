@@ -863,7 +863,7 @@ JSON
 	;;
 "POST /ui")
 	cmd=$(body | tr -d '\r' | head -n 1)
-	echo "$cmd" | grep -q -E '^(tap [0-9]+ [0-9]+|swipe [0-9]+ [0-9]+ [0-9]+ [0-9]+|view [0-9]+|view dim|close|calibrate|calibrate reset)$' || fail "Unknown command"
+	echo "$cmd" | grep -q -E '^(tap [0-9]+ [0-9]+|hold [0-9]+ [0-9]+|swipe [0-9]+ [0-9]+ [0-9]+ [0-9]+|view [0-9]+|view dim|close|calibrate|calibrate reset)$' || fail "Unknown command"
 	toon-bus send retoon/ui/set "$cmd"
 	ok
 	;;

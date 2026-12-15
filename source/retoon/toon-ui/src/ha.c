@@ -650,6 +650,55 @@ static void subscribe(void)
 		cJSON_Delete(o);
 }
 
+/*
+ * A second, passing subscription next to the dashboard's: the members of a
+ * group while its window is open (ha_follow). Events are not told apart by
+ * their subscription, so its states land in the same entity table. It is
+ * made again after a reconnect, and ended with ha_follow(NULL, 0).
+ */
+static char (*follow_ids)[96];
+static int nfollow, follow_sub = -1;
+
+static void follow_send(void)
+{
+	cJSON *o, *ids;
+
+	follow_sub = -1;
+	if (!nfollow || st != H_READY)
+		return;
+	o = cJSON_CreateObject();
+	follow_sub = next_id;
+	cJSON_AddNumberToObject(o, "id", next_id++);
+	cJSON_AddStringToObject(o, "type", "subscribe_entities");
+	ids = cJSON_AddArrayToObject(o, "entity_ids");
+	for (int i = 0; i < nfollow; i++)
+		cJSON_AddItemToArray(ids, cJSON_CreateString(follow_ids[i]));
+	DBG("ha: follow id %d, %d entities", follow_sub, nfollow);
+	send_json(o);
+}
+
+void ha_follow(const char *const *ids, int n)
+{
+	if (follow_sub >= 0 && st == H_READY) {
+		cJSON *o = cJSON_CreateObject();
+
+		cJSON_AddNumberToObject(o, "id", next_id++);
+		cJSON_AddStringToObject(o, "type", "unsubscribe_events");
+		cJSON_AddNumberToObject(o, "subscription", follow_sub);
+		send_json(o);
+	}
+	free(follow_ids);
+	follow_ids = NULL;
+	nfollow = 0;
+	for (int i = 0; i < n; i++)
+		if (!is_local(ids[i]) && !is_mqtt(ids[i])) {
+			if (!follow_ids && !(follow_ids = calloc(n, sizeof(*follow_ids))))
+				break;
+			snprintf(follow_ids[nfollow++], sizeof(*follow_ids), "%s", ids[i]);
+		}
+	follow_send();
+}
+
 /* one entity in the compressed state format: {"s": state, "a": {attributes}} */
 static void apply_state(struct entity *e, cJSON *v, bool replace)
 {
@@ -736,6 +785,7 @@ static void on_message(const char *text, size_t len)
 		st = H_READY;
 		say("Connected");
 		subscribe();
+		follow_send();
 		ask_registry();
 	} else if (!strcmp(type, "auth_invalid")) {
 		drop("Home Assistant refused the login", 60);

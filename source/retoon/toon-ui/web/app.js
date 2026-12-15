@@ -13,7 +13,13 @@ const BASE = location.origin + location.pathname.replace(/[^/]*$/, '');
 const API = BASE + 'cgi-bin/api';
 const SUPPORTED = ['tile', 'heading', 'thermostat', 'entities', 'markdown', 'custom:toon-clock',
   'grid', 'vertical-stack', 'horizontal-stack', 'conditional', 'custom:retoon-app', 'history-graph',
-  'statistics-graph', 'energy-usage-graph', 'energy-solar-graph', 'energy-gas-graph', 'energy-distribution', 'gauge'];
+  'custom:stack-in-card', 'custom:vertical-stack-in-card',
+  'statistics-graph', 'energy-usage-graph', 'energy-solar-graph', 'energy-gas-graph', 'energy-distribution', 'gauge',
+  'alarm-panel'];
+/* the cards that only hold others (custom:stack-in-card and
+   custom:vertical-stack-in-card are drawn as Home Assistant's stacks) */
+const STACKS = ['grid', 'vertical-stack', 'horizontal-stack', 'conditional', 'custom:stack-in-card',
+  'custom:vertical-stack-in-card'];
 const TYPES = { tile: 'Tile', heading: 'Heading', thermostat: 'Thermostat', gauge: 'Gauge', entities: 'List of entities',
   markdown: 'Text', 'custom:toon-clock': 'Clock', 'custom:retoon-app': 'App', 'history-graph': 'Graph' };
 const ENERGY = { 'energy-usage-graph': 'Energy usage', 'energy-solar-graph': 'Solar production', 'energy-gas-graph': 'Gas usage',
@@ -24,7 +30,8 @@ const FEATURES = { '': 'None', 'light-brightness': 'Brightness slider', 'media-p
   'cover-position': 'Position slider', 'cover-open-close': 'Open / stop / close buttons',
   'target-temperature': 'Temperature − / +', 'select-options': 'Option buttons', 'climate-hvac-modes': 'Heating mode buttons',
   'climate-preset-modes': 'Preset buttons', 'climate-fan-modes': 'Fan speed buttons',
-  'climate-swing-modes': 'Swing buttons', 'fan-preset-modes': 'Fan preset buttons', 'fan-speed': 'Fan speed slider' };
+  'climate-swing-modes': 'Swing buttons', 'fan-preset-modes': 'Fan preset buttons', 'fan-speed': 'Fan speed slider',
+  'alarm-modes': 'Alarm buttons (arm / disarm)' };
 /* the features with a row of buttons: which list in the card picks them, and
    where the entity keeps what can be chosen (as Home Assistant has it) */
 /* a tile's own text size and colour (our own options, the screen's names) */
@@ -296,7 +303,12 @@ function move(arr, i, d) {
 const iconBtn = (txt, title, fn, cls = '') => el('button', { className: 'icon ' + cls, textContent: txt, title,
   onclick: ev => { ev.stopPropagation(); fn(); render(); dirty(); } });
 
+/* "retoon_card" on a card: what the Toon draws instead ({...}), or false:
+   not on the Toon at all; Home Assistant ignores the key */
+const toonCard = c => c.retoon_card && typeof c.retoon_card === 'object' ? c.retoon_card : c;
 function cardSummary(c) {
+  if (c.retoon_card === false) return [c.title || c.type || 'Card', 'hidden on the ReToon'];
+  if (toonCard(c) !== c) return [cardSummary(toonCard(c))[0], T`${c.type || 'Card'} · drawn as ${cardSummary(toonCard(c))[1]}`];
   const t = c.type || '';
   if (t === 'heading') return [c.heading || 'Heading', 'Heading'];
   if (t === 'markdown') return [(c.content || '').split('\n')[0].slice(0, 60) || 'Text', 'Text'];
@@ -313,7 +325,8 @@ function cardSummary(c) {
   if (Array.isArray(c.cards)) return [`${c.cards.length} cards`, t];
   return [t || 'Card', 'not shown on the ReToon'];
 }
-const shown = c => SUPPORTED.includes(c.type) || c.entity || Array.isArray(c.entities);
+const shown = c => c.retoon_card !== false &&
+  (toonCard(c) !== c ? shown(toonCard(c)) : SUPPORTED.includes(c.type) || c.entity || Array.isArray(c.entities));
 
 function duplicatePage(source, index) {
   if (dash.views.length >= MAX_VIEWS) return alert(T`At most ${MAX_VIEWS} pages fit on the Toon.`);
@@ -454,6 +467,7 @@ let screenSize = [1024, 600];	/* the Toon's, as its screen picture says */
    it can be made smaller or larger ([columns, rows], columns of the page's
    12); fixed: its height cannot change */
 function sizeRules(c) {
+  if (toonCard(c) !== c) c = { grid_options: c.grid_options, ...toonCard(c) };
   const t = c.type || '';
   let auto = 2, min = [2, 1], max = [12, 16], fixed = false;
   if (t === 'tile') {
@@ -486,7 +500,7 @@ function sizeRules(c) {
     auto = Math.max(1, Math.round((38 + 24 * Math.max(1, (c.content || '').split('\n').length)) / 73));
   } else if (t === 'custom:toon-clock') {
     min = [2, 2];
-  } else if (c.entity && !['grid', 'vertical-stack', 'horizontal-stack', 'conditional'].includes(t)) {
+  } else if (c.entity && !STACKS.includes(t)) {
     auto = 1;	/* a card the Toon shows as a tile (a camera, the weather...) */
   }
   return { auto, min, max, fixed };
@@ -701,8 +715,10 @@ function optionPicker(c, feat) {
 function tapEditor(c) {
   const ta = c.tap_action || {};
   const kind = ta.action === 'none' ? 'none' : ta.action === 'navigate' ? 'navigate' :
+    ta.action === 'more-info' ? 'more-info' :
     ta.action === 'perform-action' || ta.action === 'call-service' ? 'action' : '';
-  const sel = el('select', {}, [['', 'Its usual thing (switch, press...)'], ['none', 'Nothing'], ['navigate', 'Open a page'], ['action', 'Perform an action']]
+  const sel = el('select', {}, [['', 'Its usual thing (switch, press...)'], ['none', 'Nothing'], ['navigate', 'Open a page'], ['action', 'Perform an action'],
+    ['more-info', "Show a group's members"]]
     .map(([k, v]) => el('option', { value: k, textContent: v, selected: kind === k })));
   const out = [el('label', { textContent: 'When tapped' }, sel)];
   const act = el('div', { hidden: kind !== 'action' });
@@ -718,6 +734,7 @@ function tapEditor(c) {
   sel.onchange = () => {
     if (!sel.value) delete c.tap_action;
     else if (sel.value === 'none') c.tap_action = { action: 'none' };
+    else if (sel.value === 'more-info') c.tap_action = { action: 'more-info' };
     else if (sel.value === 'navigate') page.onchange();
     else c.tap_action = { action: 'perform-action', perform_action: '', target: { entity_id: c.entity || '' } };
     act.hidden = sel.value !== 'action';
@@ -764,7 +781,7 @@ function editCard(cards, index, at) {
   const c = isNew ? { type: 'tile' } : JSON.parse(JSON.stringify(cards[index]));
   const body = $('#dlg-body'), dlg = $('#dlg');
   const KINDS = { ...TYPES, ...ENERGY };
-  let raw = !isNew && !KINDS[c.type];
+  let raw = !isNew && (!KINDS[c.type] || 'retoon_card' in c);
 
   let cardInputs = null;	/* an app card's own settings (the manifest's cardSettings) */
   const draw = () => {
@@ -776,7 +793,10 @@ function editCard(cards, index, at) {
         try { const o = JSON.parse(ta.value); for (const k in c) delete c[k]; Object.assign(c, o); ta.style.borderColor = ''; }
         catch (e) { ta.style.borderColor = 'var(--bad)'; }
       };
-      kids.push(el('p', { className: 'hint', textContent: shown(c) ? 'Card settings as Home Assistant writes them.' :
+      kids.push(el('p', { className: 'hint', textContent: c.retoon_card === false ?
+        'Not shown on the ReToon ("retoon_card": false); Home Assistant still shows it.' :
+        toonCard(c) !== c ? 'The ReToon draws the card in "retoon_card" instead of this one.' :
+        shown(c) ? 'Card settings as Home Assistant writes them.' :
         T`The ReToon cannot show a "${c.type}" card. You can keep it, change it here, or remove it.` }), ta);
     } else {
       const type = el('select', {}, Object.entries(KINDS).map(([k, v]) => el('option', { value: k, textContent: v, selected: c.type === k })));
@@ -794,6 +814,8 @@ function editCard(cards, index, at) {
           if (OPTION_LISTS[((c.features || [])[0] || {}).type] && entities.some(e => e.id === id)) setTimeout(draw);
           /* the display is of little use without its slider: put it there */
           if (id === 'toon.display' && c.type === 'tile' && !c.features) { c.features = [{ type: 'light-brightness' }]; draw(); }
+          /* an alarm the same: its buttons, with a keypad on the Toon when it asks for a code */
+          if (id.startsWith('alarm_control_panel.') && c.type === 'tile' && !c.features) { c.features = [{ type: 'alarm-modes' }]; draw(); }
         }, want),
           text('Name (empty = its own name)', 'name'));
       }
@@ -1066,8 +1088,10 @@ $('#load-dashboards').onclick = async () => {
 function countCards(o, acc = { shown: 0, simple: {}, missing: {} }) {
   if (Array.isArray(o)) o.forEach(x => countCards(x, acc));
   else if (o && typeof o === 'object') {
+    if (o.retoon_card === false) return acc;
+    if (toonCard(o) !== o) return countCards(toonCard(o), acc);
     if (typeof o.type === 'string' && !('views' in o) && !('sections' in o && 'title' in o && !('cards' in o))) {
-      const container = ['grid', 'vertical-stack', 'horizontal-stack', 'conditional', 'sections'].includes(o.type);
+      const container = [...STACKS, 'sections'].includes(o.type);
       if (!container && ('entity' in o || 'entities' in o || 'heading' in o || 'content' in o || o.type.includes('-') || o.type.includes(':'))) {
         if (SUPPORTED.includes(o.type)) acc.shown++;
         else if (shown(o)) acc.simple[o.type] = (acc.simple[o.type] || 0) + 1;
