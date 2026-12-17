@@ -158,6 +158,9 @@ static const char *const nl[][2] = {
 	{ "Custom", "Aangepast" }, { "Disarm", "Uitschakelen" }, { "Clear code", "Wissen" }, { "Code", "Code" },
 	{ "Are you sure?", "Weet je het zeker?" },
 	{ "Close", "Sluiten" },
+	/* a group's window */
+	{ "%s · %d members", "%s · %d leden" },
+	{ "%s · %d members, %d unavailable", "%s · %d leden, %d niet beschikbaar" },
 	{ "No picture from this camera", "Geen beeld van deze camera" },
 	{ "Restart the Toon now? ReToon starts again.", "De Toon nu herstarten? ReToon start daarna weer." },
 	{ "Restart the Toon now? It will start the original Toon software, because "

@@ -620,12 +620,15 @@
       <h2>Sound</h2>
       <div id="sound-state" class="state"></div>
       <label>Volume (%) <input name="volume" type="range" min="0" max="100" step="5"></label>
+      <label>Sound when tapping <select name="tap"></select></label>
       <div class="row"><button type="button" id="sound-test">Play test sound</button>
       <button class="primary" type="submit">Save</button></div>
       <details><summary>Sounds from the command line</summary>
         <p class="hint"><code>toon-sound play file.wav</code>, <code>toon-sound beep</code> and
         <code>toon-sound tone 440 500</code> play sounds at this volume. The Toon 1 has a small speaker; the Toon 2
         plays through its buzzer, which sounds thinner and is loudest for high tones.</p>
+        <p class="hint">Your own sound when tapping: a WAV file in this folder, then it can be chosen above (its first half second):</p>
+        <p class="hint"><code>/mnt/data/toon-os/sounds</code></p>
       </details>
     </form>
 

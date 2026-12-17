@@ -20,6 +20,15 @@ Each archive also holds its own `files.sha256` and `version.txt`.
 The images are kept here and not in the app, because the app is installed
 as a whole on a Toon, and a Toon 1 has no room for both images.
 
+## ReToon repositories
+
+| Repository | What is in it |
+|---|---|
+| [ReToon](https://github.com/ToonSoftwareCollective/ReToon) | The setup app for the original Toon software: installs ReToon on a rooted Toon 2 or Toon 1. Start here. Issues and ideas for ReToon go here too. |
+| **ReToon-images** (this one) | ReToon itself: one release per version with the system images that the setup app installs and the Toon's own updates download, plus the documentation and the source. |
+| [ReToon-apps](https://github.com/ToonSoftwareCollective/ReToon-apps) | Apps that run on ReToon and draw their own card on the screen, installed from the Toon's web interface. Also how to write your own app. |
+| [ReToon-esphome](https://github.com/ToonSoftwareCollective/ReToon-esphome) | ESPHome configurations to use with ReToon, such as OpenTherm over WiFi for the boiler. The Toon's web interface makes the configuration that uses them. |
+
 ## Documentation
 
 How to use ReToon (web interface, screen, thermostat, MQTT, apps, Z-Wave,

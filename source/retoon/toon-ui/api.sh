@@ -249,6 +249,7 @@ case "$REQUEST_METHOD $PATH_INFO" in
 "zwave_keys":"$(esc "$(zwave_keys)")",
 "sound_available":"$([ -x /usr/bin/toon-sound ] && echo 1 || echo 0)","sound_volume":"$(esc "$(v=$(val $DIR/sound.conf volume); [ -n "$v" ] || { grep -q 'Toon 1' /proc/device-tree/model 2>/dev/null && v=30 || v=70; }; echo $v)")",
 "sound_ready":"$( { [ -e /dev/snd/pcmC0D0p ] || [ "$(val /run/toon/m4 sound)" = on ]; } && echo 1 || echo 0)",
+"sound_tap":"$(esc "$(val $DIR/sound.conf tap)")","sound_files":"$(esc "$(for f in /mnt/data/toon-os/sounds/*.wav; do [ -f "$f" ] && { f=${f##*/}; printf '%s,' "${f%.wav}"; }; done)")",
 "esphome_available":"$([ -x /usr/bin/toon-esphomed ] && echo 1 || echo 0)",
 "esphome_mode":"$(esc "$(val $DIR/esphome.conf mode)")","esphome_allow":"$(esc "$(val $DIR/esphome.conf allow)")",
 "esphome_state":"$(esc "$(val /run/toon/esphome state)")",
@@ -407,11 +408,15 @@ JSON
 	ok
 	;;
 "POST /settings/sound")
-	# toon-sound's volume (0..100), both Toons
-	save_conf $DIR/sound.conf volume
+	# toon-sound's volume (0..100), both Toons; tap: the sound of a tap
+	# (off, click, beep or a WAV in /mnt/data/toon-os/sounds), toon-ui
+	save_conf $DIR/sound.conf volume tap
 	case "$(val $DIR/sound.conf volume)" in
 	[0-9]|[1-9][0-9]|100) ;;
 	*) rw; rm -f $DIR/sound.conf; ro; fail "The volume has to be 0 to 100" ;;
+	esac
+	case "$(val $DIR/sound.conf tap)" in
+	*[!A-Za-z0-9_-]*) rw; rm -f $DIR/sound.conf; ro; fail "Wrong sound for a tap" ;;
 	esac
 	ok
 	;;
@@ -863,7 +868,7 @@ JSON
 	;;
 "POST /ui")
 	cmd=$(body | tr -d '\r' | head -n 1)
-	echo "$cmd" | grep -q -E '^(tap [0-9]+ [0-9]+|swipe [0-9]+ [0-9]+ [0-9]+ [0-9]+|view [0-9]+|view dim|close|calibrate|calibrate reset)$' || fail "Unknown command"
+	echo "$cmd" | grep -q -E '^(tap [0-9]+ [0-9]+|hold [0-9]+ [0-9]+|swipe [0-9]+ [0-9]+ [0-9]+ [0-9]+|view [0-9]+|view dim|close|calibrate|calibrate reset)$' || fail "Unknown command"
 	toon-bus send retoon/ui/set "$cmd"
 	ok
 	;;

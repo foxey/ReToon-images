@@ -15,6 +15,7 @@
  */
 #include <fcntl.h>
 #include <cjson/cJSON.h>
+#include <dirent.h>
 #include <ifaddrs.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
@@ -209,6 +210,27 @@ static void js(const char *name, const char *s, int first)
 			putchar(*s);
 	}
 	putchar('"');
+}
+
+/* the own sounds: the names of the WAV files in SOUND_DIR, each with a comma */
+static const char *sound_files(void)
+{
+	static char list[1024];
+	/* DIR is the settings folder here: the type by its function */
+	__typeof__(opendir(".")) d = opendir("/mnt/data/toon-os/sounds");
+	struct dirent *e;
+	size_t n = 0;
+
+	list[0] = 0;
+	while (d && (e = readdir(d))) {
+		size_t l = strlen(e->d_name);
+
+		if (l > 4 && !strcmp(e->d_name + l - 4, ".wav") && n + l < sizeof(list))
+			n += snprintf(list + n, sizeof(list) - n, "%.*s,", (int)(l - 4), e->d_name);
+	}
+	if (d)
+		closedir(d);
+	return list;
 }
 
 static void reply_json(void)
@@ -485,6 +507,8 @@ static void settings(void)
 	js("sound_volume", vol, 0);
 	js("sound_ready", exists("/dev/snd/pcmC0D0p") || has_line("/run/toon/m4", "sound=on") ?
 			  "1" : "0", 0);
+	js("sound_tap", v(DIR "/sound.conf", "tap"), 0);
+	js("sound_files", sound_files(), 0);
 	js("esphome_available", executable("/usr/bin/toon-esphomed") ? "1" : "0", 0);
 	js("esphome_mode", v(eh, "mode"), 0);
 	js("esphome_allow", v(eh, "allow"), 0);

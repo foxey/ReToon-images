@@ -473,6 +473,8 @@ static void command(char *line)
 	lv_display_trigger_activity(NULL);
 	if (sscanf(line, "tap %d %d", &a, &b) == 2) {
 		inj = (typeof(inj)){ a, b, a, b, now_ms(), 120, true };
+	} else if (sscanf(line, "hold %d %d", &a, &b) == 2) {
+		inj = (typeof(inj)){ a, b, a, b, now_ms(), 800, true };	/* a long press */
 	} else if (sscanf(line, "swipe %d %d %d %d", &a, &b, &c, &d) == 4) {
 		inj = (typeof(inj)){ a, b, c, d, now_ms(), 250, true };
 	} else if (!strcmp(line, "view dim")) {
@@ -779,10 +781,12 @@ int main(int argc, char **argv)
 	   when that has more pages than fit, and the page did not open */
 	lv_indev_set_scroll_limit(indev, S(24));
 	calibrate = touchcal_init(indev, touch);
+	tapsound_init(indev);
 	indev = lv_indev_create();
 	lv_indev_set_type(indev, LV_INDEV_TYPE_POINTER);
 	lv_indev_set_read_cb(indev, inject_read);
 	lv_indev_set_scroll_limit(indev, S(24));	/* as the touch screen */
+	tapsound_init(indev);	/* the test taps (retoon/ui/set) too */
 
 	f_small = font("Inter-Regular.ttf", S(16), 256);
 	f_body = font("Inter-Regular.ttf", S(19), 256);

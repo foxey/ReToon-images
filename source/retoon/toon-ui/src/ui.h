@@ -128,6 +128,8 @@ void ha_restart(void);		/* after a new dashboard or new settings */
 bool ha_ready(void);
 const char *ha_status(void);
 void ha_call(const char *domain, const char *service, const char *entity, cJSON *data);
+/* states of these entities too, for a while (a group's window); n 0: stop */
+void ha_follow(const char *const *ids, int n);
 /* a question over the websocket (o gets its id and is freed); cb gets the
    answer's "result", or NULL when it failed or the link went down. false:
    not connected, cb is not called */
@@ -219,6 +221,7 @@ typedef void (*notify_cb)(void *user, const char *event, const char *button);
 bool notify_show(const char *json, notify_cb cb, void *user);
 void notify_command(const char *line);
 void notify_sound(const char *name, int volume);	/* volume -1: the setting */
+void tapsound_init(lv_indev_t *indev);	/* a sound for a tap that does something */
 void notify_poll(void);
 
 /* info screen (main.c) */

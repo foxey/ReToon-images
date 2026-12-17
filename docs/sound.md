@@ -30,6 +30,20 @@ One sound plays at a time; a second call waits for the first. The volume is
 set in the web interface, System, Sound (stored as `volume=` in
 `config/sound.conf`), which also has a button to play the test sound.
 
+## A sound when tapping
+
+System, Sound, "Sound when tapping" (`tap=` in `config/sound.conf`): Off
+(the standard), Click, Beep, or your own WAV file from
+`/mnt/data/toon-os/sounds` (its first half second). It plays at the volume
+above when a tap does something: a tile, a button, a slider, a key. Tapping
+an empty part of a page, scrolling and the touch that wakes the screen make
+no sound, and neither does a tap while another sound (a notification, an
+app) plays.
+
+The screen plays it itself instead of starting `toon-sound`, so it comes
+with the tap: on the Toon 2 at once, on the Toon 1 about 0.15 s later
+(the sound chip has to start first).
+
 ## How it works
 
 **Toon 1.** The codec gets a 11.77 MHz master clock from the TOUT pin of

@@ -89,7 +89,10 @@ const NL = {
   'this page': 'deze pagina', 'Move group back': 'Groep naar voren', 'Move group on': 'Groep naar achteren', 'Remove this group': 'Deze groep verwijderen',
   'Remove this group and its cards?': 'Deze groep en de kaarten erin verwijderen?', 'Remove': 'Verwijderen', '+ Card': '+ Kaart',
   'Not saved yet': 'Nog niet opgeslagen', 'Saved': 'Opgeslagen', 'Home Assistant error': 'Fout van Home Assistant',
-  'App · not installed': 'App · niet geïnstalleerd', 'not shown on the ReToon': 'niet te tonen op de ReToon',
+  'App · not installed': 'App · niet geïnstalleerd', 'hidden on the ReToon': 'verborgen op de ReToon', '{0} · drawn as {1}': '{0} · getekend als {1}',
+  'Not shown on the ReToon ("retoon_card": false); Home Assistant still shows it.': 'Niet op de ReToon ("retoon_card": false); Home Assistant toont hem wel.',
+  'The ReToon draws the card in "retoon_card" instead of this one.': 'De ReToon tekent de kaart in "retoon_card" in plaats van deze.',
+  'not shown on the ReToon': 'niet te tonen op de ReToon',
   'Energy usage': 'Energieverbruik', 'Solar production': 'Zonne-opbrengst', 'Gas usage': 'Gasverbruik',
   'Energy distribution': 'Energieverdeling',
   'Shows how the energy of today flows between the grid, solar panels, battery and the house, with the gas and water used.':
@@ -142,7 +145,7 @@ const NL = {
   'Preset buttons': 'Knoppen voor voorkeuzes', 'Fan speed buttons': 'Knoppen voor ventilatorstand', 'Swing buttons': 'Knoppen voor zwenken', 'Fan preset buttons': 'Knoppen voor ventilatorstanden', 'Fan speed slider': 'Schuif voor ventilatorsnelheid', 'Alarm buttons (arm / disarm)': 'Knoppen voor het alarm (in- / uitschakelen)', 'Buttons (none ticked = all, at most 5)': 'Knoppen (niets aangevinkt = allemaal, hooguit 5)',
   'Buttons (as the entity calls them, separated by commas; empty = all)': 'Knoppen (zoals de entiteit ze noemt, met komma\'s ertussen; leeg = allemaal)',
   'At most {0} buttons fit.': 'Er passen hooguit {0} knoppen.', 'At most {0} pages fit on the Toon.': 'Er passen hooguit {0} pagina\'s op de Toon.', 'When tapped': 'Bij aantikken',
-  'Its usual thing (switch, press...)': 'Het gewone (schakelen, indrukken...)', 'Nothing': 'Niets', 'Perform an action': 'Een actie uitvoeren',
+  'Its usual thing (switch, press...)': 'Het gewone (schakelen, indrukken...)', 'Nothing': 'Niets', 'Perform an action': 'Een actie uitvoeren', "Show a group's members": 'De leden van een groep tonen',
   'Open a page': 'Een pagina openen', 'Page': 'Pagina', 'Choose the page to open.': 'Kies de pagina die moet openen.', 'from a card': 'via een kaart',
   'Not in the navigation bar, only opened from a card': 'Niet in de navigatiebalk, alleen te openen via een kaart',
   'Without the navigation bar (the whole screen)': 'Zonder navigatiebalk (het hele scherm)',
@@ -314,7 +317,9 @@ const NL = {
   'Name of this ReToon': 'Naam van deze ReToon', 'Name on the network': 'Naam in het netwerk', 'About the name': 'Over de naam',
   'Small letters, digits and "-". The ReToon is then found at https://<name>.local/ and makes a new certificate, so the browser warns once more. Your router shows the new name after the next restart. Empty puts the standard name back.':
     'Kleine letters, cijfers en "-". De ReToon is dan te vinden op https://<naam>.local/ en maakt een nieuw certificaat, dus de browser waarschuwt nog één keer. Je router toont de nieuwe naam na de volgende herstart. Leeg zet de standaardnaam terug.',
-  'Sound': 'Geluid', 'Volume (%)': 'Volume (%)', 'Play test sound': 'Testgeluid afspelen', 'Sounds from the command line': 'Geluiden vanaf de opdrachtregel', 'and': 'en',
+  'Sound': 'Geluid', 'Volume (%)': 'Volume (%)', 'Sound when tapping': 'Geluid bij aantikken', 'Click': 'Klik', 'Beep': 'Piep',
+  'Your own sound when tapping: a WAV file in this folder, then it can be chosen above (its first half second):': 'Een eigen geluid bij aantikken: een WAV-bestand in deze map, dan is het hierboven te kiezen (de eerste halve seconde):',
+  'Play test sound': 'Testgeluid afspelen', 'Sounds from the command line': 'Geluiden vanaf de opdrachtregel', 'and': 'en',
   'play sounds at this volume. The Toon 1 has a small speaker; the Toon 2 plays through its buzzer, which sounds thinner and is loudest for high tones.':
     'spelen geluid af op dit volume. De Toon 1 heeft een kleine luidspreker; de Toon 2 speelt via zijn zoemer, die dunner klinkt en het hardst is bij hoge tonen.',
   'Help': 'Help', 'How to use ReToon (in English)': 'Hoe ReToon werkt (in het Engels)',

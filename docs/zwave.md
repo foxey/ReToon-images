@@ -59,7 +59,16 @@ adapter sends a reading every 10 seconds, but only of what changed. With
 Z-Wave JS connected nothing changes for it: ReToon only listens. Without a
 client, ReToon answers the radio's frames itself so the readings still come.
 Untick the adapter once Z-Wave JS shows the readings itself, or Home Assistant
-gets them twice. An adapter added with encryption (S0, S2) cannot be read on
+gets them twice.
+
+A meter total only goes up, and only as fast as a house can use energy. A
+reading that goes down, or rises more than 30 kWh per hour (gas 10 m³, water
+6 m³ per hour), is held back: the last good reading stays. Only when three
+readings in a row agree with it does the new value count, as after a new
+meter. One wrong reading from an adapter therefore never reaches Home
+Assistant, where a total that jumps up and back would count twice as usage.
+A held-back reading is written to `/var/log/messages` with the adapter's
+report, as `toon-zwaved: node <n> <what> held back`. An adapter added with encryption (S0, S2) cannot be read on
 the side.
 
 ## How it works
@@ -75,4 +84,5 @@ itself, which does not exist yet), `allow=<address>` and `meters=<nodes>`
 State is in `retoon/zwave` on the Toon's own MQTT broker; the meter adapters
 seen are in `retoon/meters`, the readings in `retoon/meter` (`meter.c`: it takes
 the Serial API's ApplicationCommandHandler frames as they pass, unpacks
-CRC-16 and Multi Channel encapsulation and decodes Current Data Reports).
+CRC-16 encapsulation (a report with a wrong CRC is dropped) and Multi Channel
+encapsulation and decodes Current Data Reports).
