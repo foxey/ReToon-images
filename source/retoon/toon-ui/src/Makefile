@@ -8,11 +8,11 @@ all: toon-ui toon-ha toon-splash toon-api $(STATIC)
 toon-api: toon-api.c
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $< -ltoonbus -lmosquitto -lpthread -lcjson
 
-toon-splash: toon-splash.c splash-logo.h
+toon-splash: toon-splash.c splash-logo.h splash-label.h
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $< -lm
 
 # for a boot manager without glibc (the Toon 1 initrd, in the kernel)
-toon-splash-static: toon-splash.c splash-logo.h
+toon-splash-static: toon-splash.c splash-logo.h splash-label.h
 	$(CC) $(CFLAGS) $(LDFLAGS) -Os -static -s -o $@ $< -lm
 
 toon-ha: toon-ha.c

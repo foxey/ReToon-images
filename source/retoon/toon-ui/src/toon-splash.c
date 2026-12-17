@@ -27,6 +27,11 @@
  *                                   panel's size unless WxH is given
  *   toon-splash --frame FILE WxH P  a frame with the bar at P (0..1) as PPM,
  *                                   to look at the design on a PC
+ *
+ * A small label under the bar, when /etc/retoon-splash-label has a text
+ * (build-toon2.sh --splash-version puts the build's version name there; the
+ * variable TOON_SPLASH_LABEL does the same for a look on a PC). All the
+ * pictures above carry it, so U-Boot's too; without the file nothing changes.
  */
 #include <ctype.h>
 #include <dirent.h>
@@ -43,6 +48,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "splash-logo.h"
+#include "splash-label.h"
 
 #define C_TEXT		0xeef2f7	/* "Toon" */
 #define C_ACCENT	0x5aa9ff	/* "Re" */
@@ -52,6 +58,7 @@
 #define C_TRACK		0x243044
 #define C_FILL_A	0x3d8bfd	/* the bar, left to right */
 #define C_FILL_B	0x6cc8ff
+#define C_LABEL		0x7d8aa0	/* the version label under the bar */
 #define END_SCRIPT	"toon-ui"	/* the script whose program ends the splash */
 #define BMP_MARK	"RTsp"		/* in the BMP header's unused bytes: made here */
 
@@ -83,6 +90,61 @@ static void geometry(int *lx, int *ly, int *bx, int *by, int *bw, int *bh)
 	*bh = H >= 600 ? 4 : 3;
 	*bx = (W - *bw) / 2;
 	*by = *ly + LOGO_H + H * 9 / 100;
+}
+
+/* ---- the version label ------------------------------------------------- */
+
+static const struct label_glyph *label_glyph(int c)
+{
+	for (size_t i = 0; i < sizeof(label_glyphs) / sizeof(*label_glyphs); i++)
+		if (label_glyphs[i].c == c)
+			return &label_glyphs[i];
+	return NULL;
+}
+
+/* The text in /etc/retoon-splash-label (or $TOON_SPLASH_LABEL), in small
+   letters under the bar. Only what label_glyphs has is drawn: a version name
+   is letters, digits and . _ - */
+static void draw_label(int by, int bh)
+{
+	char s[32], t[25];
+	const char *e = getenv("TOON_SPLASH_LABEL");
+	int n = 0, total = 0, x, base;
+	FILE *f;
+
+	if (e && *e) {
+		snprintf(s, sizeof s, "%s", e);
+	} else if ((f = fopen("/etc/retoon-splash-label", "r"))) {
+		if (!fgets(s, sizeof s, f))
+			s[0] = 0;
+		fclose(f);
+	} else {
+		return;
+	}
+	for (const char *p = s; *p && n < (int)sizeof(t) - 1; p++)
+		if (label_glyph((unsigned char)*p))
+			t[n++] = *p;
+	t[n] = 0;
+	for (int i = 0; i < n; i++)
+		total += label_glyph((unsigned char)t[i])->adv;
+	if (!n || total > W)
+		return;
+	x = (W - total) / 2;
+	base = by + bh + H * 6 / 100 + LABEL_ASC;
+	for (int i = 0; i < n; i++) {
+		const struct label_glyph *g = label_glyph((unsigned char)t[i]);
+
+		for (int gy = 0; gy < g->h; gy++)
+			for (int gx = 0; gx < g->w; gx++) {
+				unsigned idx = g->off + gy * g->w + gx;
+				int v = label_data[idx >> 1], px = x + g->x + gx, py = base + g->y + gy;
+
+				v = idx & 1 ? v & 15 : v >> 4;
+				if (v && px >= 0 && px < W && py >= 0 && py < H)
+					scene[py * W + px] = mix(scene[py * W + px], C_LABEL, v * 17);
+			}
+		x += g->adv;
+	}
 }
 
 /*
@@ -134,6 +196,7 @@ static void make_scene(void)
 				y++;
 			}
 		}
+	draw_label(by, bh);
 }
 
 /* a pixel of the bar over the scene: filled from "lo" to "hi" (0..1), with
