@@ -134,8 +134,34 @@ while [ ! -b /dev/mmcblk3p4 ] && [ $i -lt 20 ]; do sleep 0.2; i=$((i + 1)); done
 mount -t ext4 -o ro /dev/mmcblk3p4 /mnt/data || rescue "cannot mount p4" "the data partition cannot be read"
 radio_firmware
 grep -qw toon.rescue /proc/cmdline && rescue "requested on the kernel command line" "rescue mode was asked for"
-[ -f /mnt/data/$IMAGE ] || rescue "no $IMAGE on p4" "the system image is missing"
-mount -t squashfs -o loop,ro /mnt/data/$IMAGE /mnt/ro || rescue "cannot mount the root image" "the system image is damaged"
+# The root image is on p4. With toon.usb on the kernel command line it comes
+# from a USB stick instead, to try an image without writing to the eMMC (the
+# stick needs the same file as p4, or the one toon.usbimage=<path on the stick>
+# names; the first partition, or the whole stick, that has it is used). Anything
+# wrong with the stick: p4 is used, as without toon.usb. The stick stays in
+# use after the switch, so it must not be removed.
+ROOTSRC=/mnt/data/$IMAGE
+USBIMAGE=$IMAGE
+for arg in $(cat /proc/cmdline); do
+	case "$arg" in toon.usbimage=*) USBIMAGE=${arg#toon.usbimage=} ;; esac
+done
+if grep -qw toon.usb /proc/cmdline; then
+	mkdir -p /mnt/usb
+	i=0
+	while [ $i -lt 50 ]; do
+		for d in /dev/sd?1 /dev/sd?; do
+			[ -b "$d" ] || continue
+			mount -o ro "$d" /mnt/usb 2>/dev/null || continue
+			if [ -f "/mnt/usb/$USBIMAGE" ]; then ROOTSRC=/mnt/usb/$USBIMAGE; break 2; fi
+			umount /mnt/usb
+		done
+		sleep 0.2
+		i=$((i + 1))
+	done
+	[ "$ROOTSRC" = "/mnt/data/$IMAGE" ] && echo "toon initrd: no $USBIMAGE on a USB stick, using p4"
+fi
+[ -f "$ROOTSRC" ] || rescue "no $IMAGE on p4" "the system image is missing"
+mount -t squashfs -o loop,ro "$ROOTSRC" /mnt/ro || rescue "cannot mount the root image" "the system image is damaged"
 
 # writable layer in RAM on top of the read-only image
 mount -t tmpfs -o size=64m tmpfs /mnt/rw
@@ -154,6 +180,10 @@ while [ ! -e $BT_DONE ] && [ $i -lt 80 ]; do
 done
 mount -o move /mnt/data /mnt/root/mnt/data
 mount -o move /mnt/ro /mnt/root/mnt/ro
+if [ "$ROOTSRC" != "/mnt/data/$IMAGE" ]; then
+	mkdir -p /mnt/root/mnt/usb
+	mount -o move /mnt/usb /mnt/root/mnt/usb
+fi
 mount -o move /proc /mnt/root/proc
 mount -o move /sys /mnt/root/sys
 mount -o move /dev /mnt/root/dev
