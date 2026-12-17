@@ -56,3 +56,5 @@ BR2_PACKAGE_TOON_ZWAVE=y
 BR2_PACKAGE_TOON_ESPHOME=y
 BR2_PACKAGE_TOON_SOUND=y
 BR2_PACKAGE_OT_BR_POSIX=y
+# Packet filtering: nft (kernel side in kernel-fragment.config)
+BR2_PACKAGE_NFTABLES=y
