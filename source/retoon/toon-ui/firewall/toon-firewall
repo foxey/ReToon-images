@@ -1,0 +1,335 @@
+#!/bin/sh
+# toon-firewall: the host firewall of the Toon 2 (nftables, table inet toon_input).
+# Off unless config/firewall.conf on p4 says enabled=1 (web interface, Security).
+#
+#   toon-firewall start        at boot: take the confirmed settings; a change
+#                              that was never confirmed is dropped (and noted)
+#   toon-firewall stop         take the table away
+#   toon-firewall check        load the rules again when what they depend on
+#                              (addresses, services, Home Assistant) changed
+#   toon-firewall watch        check every 30 seconds (started by the init script)
+#   toon-firewall rules [FILE] print the rules for a settings file (or the active ones)
+#   toon-firewall propose FILE try new settings: they are in force at once, and
+#                              go back after TIMEOUT seconds or a reboot unless
+#                              confirmed
+#   toon-firewall confirm      keep the proposed settings
+#   toon-firewall revert [why] go back to the confirmed settings now
+#   toon-firewall off          switch off, at once (loosens, so it needs no confirmation)
+#   toon-firewall on           propose the confirmed settings with enabled=1
+#   toon-firewall status       key=value lines for the web interface
+#   toon-firewall notice       the popup for a revert nobody has answered yet
+#   toon-firewall ack          the revert was seen
+#
+# Settings (firewall.conf), all optional:
+#   enabled=1
+#   web=10.0.0.0/20,192.168.178.0/24   who may reach the web interface (80, 443)
+#   ssh=...                            who may reach SSH (22)
+#   ha=192.168.1.10                    Home Assistant: the default source for
+#                                      the services below
+#   ha_follow=1                        take ha= from the address toon-ui resolved
+#   otbr=...  otbr_follow=1            who may use the Thread REST API (8081)
+# An empty web= or ssh= means the local network (this Toon's address and
+# netmask, found when the rules are made).
+DIR=${TOON_FW_DIR:-/mnt/data/toon-os/config}
+RUN=${TOON_FW_RUN:-/run/toon}
+NFT=${TOON_FW_NFT:-/usr/sbin/nft}
+TIMEOUT=${TOON_FW_TIMEOUT:-120}
+CONF=$DIR/firewall.conf		# the confirmed settings
+PROP=$DIR/firewall.proposed	# a change that is not confirmed yet (on p4: it outlives the timer, not the reboot)
+NOTICE=$DIR/firewall.notice	# why the last change went back, until it was seen
+LOADED=$RUN/firewall.nft	# the rules in force
+TIMER=$RUN/firewall.timer	# "id deadline" while a change waits for its confirmation
+TABLE="inet toon_input"
+# when the local network cannot be found (no address yet): the private ranges
+# and link-local, so that a hook that did not run never locks anyone out
+FALLBACK4="10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16"
+FALLBACK6="fc00::/7, fe80::/10"
+
+val() { sed -n "s/^$2=//p" "$1" 2>/dev/null | tail -n 1 | tr -d '\r'; }
+if [ -n "$TOON_FW_DIR" ]; then
+	rw() { mkdir -p "$DIR"; }; ro() { :; }
+else
+	rw() { mount -o remount,rw /mnt/data && mkdir -p "$DIR"; }
+	ro() { sync; [ -d /run/toon/update.lock ] || mount -o remount,ro /mnt/data 2>/dev/null; }
+fi
+log() { logger -t toon-firewall "$*" 2>/dev/null; }
+
+# ---- addresses -------------------------------------------------------------
+
+# check_list "a, b": every item an IPv4 or IPv6 address or prefix. Sets A4 and
+# A6 to the items by family, as "a, b". Status 1 (and BAD) for the first bad item.
+check_list() {
+	A4=; A6=; BAD=
+	for a in $(echo "$1" | tr ',;' '  '); do
+		case $a in
+		*[!0-9a-fA-F:./]*) BAD=$a; return 1 ;;
+		*:*)
+			case ${a%%/*} in *[!0-9a-fA-F:]*|*:::*|'') BAD=$a; return 1 ;; esac
+			case $a in */*) m=${a#*/}; case $m in ''|*[!0-9]*) BAD=$a; return 1 ;; esac
+				[ "$m" -le 128 ] || { BAD=$a; return 1; } ;; esac
+			A6="${A6:+$A6, }$a" ;;
+		*)
+			ip=${a%%/*}
+			case $ip in *[!0-9.]*|*..*|.*|*.) BAD=$a; return 1 ;; esac
+			n=0; IFS=.; for o in $ip; do
+				n=$((n + 1)); [ "$o" -le 255 ] 2>/dev/null || { unset IFS; BAD=$a; return 1; }
+			done; unset IFS
+			[ $n -eq 4 ] || { BAD=$a; return 1; }
+			case $a in */*) m=${a#*/}; case $m in ''|*[!0-9]*) BAD=$a; return 1 ;; esac
+				[ "$m" -le 32 ] || { BAD=$a; return 1; } ;; esac
+			A4="${A4:+$A4, }$a" ;;
+		esac
+	done
+	return 0
+}
+
+# the networks this Toon is on: "a, b" for IPv4 and for IPv6
+local4() {
+	if [ -n "${TOON_FW_LOCAL4+x}" ]; then echo "$TOON_FW_LOCAL4"; return; fi
+	for i in wlan0 eth0; do
+		ip -4 route show dev $i proto kernel 2>/dev/null | sed -n 's/^\([0-9.]*\/[0-9]*\) .*/\1/p'
+	done | sort -u | tr '\n' ',' | sed 's/,$//; s/,/, /g'
+}
+local6() {
+	if [ -n "${TOON_FW_LOCAL6+x}" ]; then echo "$TOON_FW_LOCAL6"; return; fi
+	{ echo fe80::/10
+	  for i in wlan0 eth0; do
+		ip -6 route show dev $i proto kernel 2>/dev/null | sed -n 's/^\([0-9a-f:]*\/[0-9]*\) .*/\1/p'
+	  done; } | sort -u | tr '\n' ',' | sed 's/,$//; s/,/, /g'
+}
+
+# the address Home Assistant has, as toon-ui resolved it
+ha_resolved() {
+	if [ -n "${TOON_FW_HA_ADDR+x}" ]; then echo "$TOON_FW_HA_ADDR"; return; fi
+	toon-bus get ui ha_addr 2>/dev/null | tr -d '"'
+}
+
+# src_list F KEY DEFAULT: the sources for KEY of settings file F
+#   KEY=web|ssh: its list, else the local network
+#   KEY=ha|otbr: its list, or (KEY_follow=1) Home Assistant's resolved address,
+#                else the local network
+# Sets S4 and S6. Status 1 for a bad list.
+src_list() {
+	f=$1; key=$2; v=$(val "$f" "$key")
+	case $key in
+	ha|otbr)
+		if [ "$(val "$f" ${key}_follow)" = 1 ]; then v=$(ha_resolved); fi ;;
+	esac
+	if [ -n "$v" ]; then
+		check_list "$v" || return 1
+		S4=$A4; S6=$A6
+	else
+		check_list "$(local4)"; S4=$A4
+		check_list "$(local6)"; S6=$A6
+		[ -n "$S4" ] || S4=$FALLBACK4
+		[ -n "$S6" ] || S6=$FALLBACK6
+	fi
+	return 0
+}
+
+# ---- rules -----------------------------------------------------------------
+
+# rule PORTS V4LIST V6LIST: accept TCP to PORTS from those sources
+rule() {
+	[ -n "$2" ] && echo "		ip saddr { $2 } tcp dport { $1 } accept"
+	[ -n "$3" ] && echo "		ip6 saddr { $3 } tcp dport { $1 } accept"
+	return 0
+}
+
+# gen F: the whole rule set for settings file F (stdout). Status 1 for bad settings.
+gen() {
+	f=$1
+	src_list "$f" web || { echo "bad web list" >&2; return 1; }; W4=$S4; W6=$S6
+	src_list "$f" ssh || { echo "bad ssh list" >&2; return 1; }; K4=$S4; K6=$S6
+	src_list "$f" ha || { echo "bad Home Assistant list" >&2; return 1; }; H4=$S4; H6=$S6
+	src_list "$f" otbr || { echo "bad Thread list" >&2; return 1; }; O4=$S4
+	check_list "$(local4)"; L4=$A4; check_list "$(local6)"; L6=$A6
+	[ -n "$L4" ] || L4=$FALLBACK4
+	[ -n "$L6" ] || L6=$FALLBACK6
+	cat <<EOT
+table $TABLE
+delete table $TABLE
+table $TABLE {
+	chain input {
+		type filter hook input priority filter; policy drop;
+		iif lo accept
+		ct state established,related accept
+		ct state invalid drop
+		ip protocol icmp icmp type { echo-request, destination-unreachable, time-exceeded, parameter-problem } accept
+		ip6 nexthdr icmpv6 icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem, echo-request, nd-router-solicit, nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert, mld-listener-query, mld-listener-report, mld2-listener-report } accept
+		udp sport 67 udp dport 68 accept
+		ip6 saddr fe80::/10 udp sport 547 udp dport 546 accept
+EOT
+	[ -n "$L4" ] && echo "		ip saddr { $L4 } udp dport 5353 accept"
+	[ -n "$L6" ] && echo "		ip6 saddr { $L6 } udp dport 5353 accept"
+	rule "80, 443" "$W4" "$W6"
+	rule 22 "$K4" "$K6"
+	# the services that listen on the network, as far as they are switched on
+	[ "$(val $DIR/zwave.conf mode)" = remote ] && {
+		z=$(val $DIR/zwave.conf allow)
+		if [ -n "$z" ] && check_list "$z"; then rule 6639 "$A4" ""; else rule 6639 "$H4" ""; fi
+	}
+	[ "$(val $DIR/esphome.conf mode)" != off ] && {
+		z=$(val $DIR/esphome.conf allow)
+		if [ -n "$z" ] && check_list "$z"; then rule 6053 "$A4" ""; else rule 6053 "$H4" ""; fi
+	}
+	[ "$(val $DIR/broker.conf lan)" = 1 ] && rule 1883 "$H4" ""
+	[ "$(val $DIR/radio.conf mode)" = thread ] && rule 8081 "$O4" ""
+	cat <<EOT
+	}
+}
+EOT
+}
+
+# load_conf F: the rules of settings file F in force (the whole rule set in
+# one step: the old ones stay when the new ones do not load); off for enabled=0
+load_conf() {
+	mkdir -p "$RUN"
+	if [ "$(val "$1" enabled)" != 1 ]; then
+		$NFT delete table $TABLE 2>/dev/null
+		rm -f "$LOADED"; return 0
+	fi
+	gen "$1" > "$LOADED.new" || { rm -f "$LOADED.new"; return 1; }
+	if $NFT -f "$LOADED.new"; then
+		mv "$LOADED.new" "$LOADED"
+	else
+		log "the rules did not load"
+		rm -f "$LOADED.new"; return 1
+	fi
+}
+
+# the settings in force: the proposed ones while they wait, else the confirmed
+active() { if [ -f "$PROP" ]; then echo "$PROP"; else echo "$CONF"; fi; }
+
+# ---- confirm or revert ------------------------------------------------------
+
+timer_start() {
+	id=$$-$(date +%s)
+	echo "$id $(( $(date +%s) + TIMEOUT ))" > "$TIMER"
+	(
+		n=0
+		while [ $n -lt "$TIMEOUT" ]; do
+			sleep 1; n=$((n + 1))
+			[ "$(cut -d' ' -f1 "$TIMER" 2>/dev/null)" = "$id" ] || exit 0
+		done
+		$0 revert timeout
+	) </dev/null >/dev/null 2>&1 &
+}
+
+validate() {	# settings file
+	[ -f "$1" ] || { echo "no settings" >&2; return 1; }
+	case $(val "$1" enabled) in 0|1|'') ;; *) echo "enabled has to be 0 or 1" >&2; return 1 ;; esac
+	for k in web ssh ha otbr; do
+		v=$(val "$1" $k)
+		[ -z "$v" ] || check_list "$v" || { echo "bad address in $k: $BAD" >&2; return 1; }
+	done
+}
+
+propose() {
+	validate "$1" || return 1
+	gen "$1" >/dev/null || return 1
+	rw || return 1
+	cp "$1" "$PROP.new" && mv "$PROP.new" "$PROP"; ro
+	if ! load_conf "$PROP"; then
+		rw; rm -f "$PROP"; ro; return 1
+	fi
+	timer_start
+}
+
+confirm() {
+	[ -f "$PROP" ] || return 0
+	rw; mv "$PROP" "$CONF"; ro
+	rm -f "$TIMER"
+	load_conf "$CONF"
+}
+
+revert() {	# reason: timeout, reboot or by hand
+	[ -f "$PROP" ] || return 0
+	rw; rm -f "$PROP"; echo "reason=${1:-manual}" > "$NOTICE"; ro
+	rm -f "$TIMER"
+	load_conf "$CONF"
+	notice </dev/null >/dev/null 2>&1 &
+}
+
+# ---- the popup for a revert (see notify.c) ----------------------------------
+
+notice() {
+	[ -f "$NOTICE" ] || return 0
+	[ -z "$TOON_FW_NO_NOTICE" ] || return 0
+	case $(val "$NOTICE" reason) in
+	reboot) why="The Toon restarted before the change was confirmed." ;;
+	timeout) why="The change was not confirmed in time." ;;
+	*) why="The change was undone." ;;
+	esac
+	# the screen may not run yet (boot): wait for it
+	n=0; while ! pidof toon-ui >/dev/null && [ $n -lt 120 ]; do sleep 1; n=$((n + 1)); done
+	sleep 2
+	toon-bus send retoon/notify/set "{\"tag\":\"firewall\",\"level\":\"warning\",\"title\":\"Firewall\",\"message\":\"$why The earlier firewall settings are back.\",\"buttons\":[\"OK\"],\"timeout\":0}"
+}
+ack() {
+	[ -f "$NOTICE" ] || return 0
+	rw; rm -f "$NOTICE"; ro
+	toon-bus send retoon/notify/set '{"tag":"firewall","dismiss":true}' 2>/dev/null
+}
+
+# ---- commands ---------------------------------------------------------------
+
+[ -x "$NFT" ] || exit 0	# not a Toon 2 build
+
+case "$1" in
+  start)
+	if [ -f "$PROP" ]; then	# the Toon restarted while a change waited for its confirmation
+		rw; rm -f "$PROP"; echo "reason=reboot" > "$NOTICE"; ro
+	fi
+	rm -f "$TIMER"
+	load_conf "$CONF"
+	[ -f "$NOTICE" ] && { notice </dev/null >/dev/null 2>&1 & }
+	;;
+  stop)
+	$NFT delete table $TABLE 2>/dev/null
+	rm -f "$LOADED" "$TIMER"
+	;;
+  check)
+	f=$(active)
+	if [ "$(val "$f" enabled)" = 1 ]; then
+		gen "$f" > "$LOADED.chk" 2>/dev/null && ! cmp -s "$LOADED.chk" "$LOADED" && load_conf "$f"
+		rm -f "$LOADED.chk"
+	fi
+	;;
+  watch)
+	while sleep 30; do $0 check; done
+	;;
+  rules)
+	gen "${2:-$(active)}"; exit $?
+	;;
+  propose) propose "$2"; exit $? ;;
+  confirm) confirm; exit $? ;;
+  revert) revert "$2"; exit $? ;;
+  off)
+	rw; rm -f "$PROP"
+	sed '/^enabled=/d' "$CONF" 2>/dev/null > "$CONF.new"; echo "enabled=0" >> "$CONF.new"
+	mv "$CONF.new" "$CONF"; ro
+	rm -f "$TIMER"
+	load_conf "$CONF"
+	;;
+  on)
+	sed '/^enabled=/d' "$CONF" 2>/dev/null > "$RUN/firewall.on"; echo "enabled=1" >> "$RUN/firewall.on"
+	propose "$RUN/firewall.on"; r=$?; rm -f "$RUN/firewall.on"; exit $r
+	;;
+  status)
+	f=$(active)
+	echo "enabled=$([ "$(val "$f" enabled)" = 1 ] && echo 1 || echo 0)"
+	echo "loaded=$($NFT list table $TABLE >/dev/null 2>&1 && echo 1 || echo 0)"
+	if [ -f "$PROP" ]; then
+		echo "pending=1"
+		echo "seconds=$(( $(cut -d' ' -f2 "$TIMER" 2>/dev/null || echo 0) - $(date +%s) ))"
+	else
+		echo "pending=0"
+	fi
+	[ -f "$NOTICE" ] && echo "reverted=$(val "$NOTICE" reason)"
+	;;
+  notice) notice ;;
+  ack) ack ;;
+  *) echo "usage: toon-firewall start|stop|check|rules|propose|confirm|revert|off|on|status|ack" >&2; exit 1 ;;
+esac
+exit 0

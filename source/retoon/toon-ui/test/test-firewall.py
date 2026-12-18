@@ -1,0 +1,118 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""toon-firewall: the rules it makes, and confirm or revert of a change.
+nft itself is a stub that keeps the file it was given, so this checks what the
+script does, not whether the kernel accepts the rules."""
+import os, subprocess, tempfile, time
+from pathlib import Path
+
+script = Path(__file__).parent / '../firewall/toon-firewall'
+ENV = {'PATH': os.environ['PATH'], 'TOON_FW_LOCAL4': '192.168.178.0/24', 'TOON_FW_LOCAL6': 'fe80::/10',
+       'TOON_FW_HA_ADDR': '192.168.178.10', 'TOON_FW_NO_NOTICE': '1', 'TOON_FW_TIMEOUT': '2'}
+
+
+def make(folder):
+    cfg, run = folder / 'cfg', folder / 'run'
+    cfg.mkdir(); run.mkdir()
+    stub = folder / 'nft'
+    stub.write_text('#!/bin/sh\necho "$@" >> %s/nft.log\n[ "$1" = -f ] && cp "$2" %s/nft.last\nexit 0\n' % (folder, folder))
+    stub.chmod(0o755)
+    return dict(ENV, TOON_FW_DIR=str(cfg), TOON_FW_RUN=str(run), TOON_FW_NFT=str(stub)), cfg
+
+
+def fw(env, *args):
+    return subprocess.run(['busybox', 'sh', str(script), *args], env=env, capture_output=True, text=True)
+
+
+def status(env):
+    return dict(l.split('=', 1) for l in fw(env, 'status').stdout.split())
+
+
+with tempfile.TemporaryDirectory() as d:
+    folder = Path(d)
+    env, cfg = make(folder)
+    conf, prop, notice = cfg / 'firewall.conf', cfg / 'firewall.proposed', cfg / 'firewall.notice'
+
+    # baseline and the local network for web and SSH
+    conf.write_text('enabled=1\n')
+    rules = fw(env, 'rules').stdout
+    assert 'policy drop' in rules and 'iif lo accept' in rules and 'ct state established,related accept' in rules
+    assert 'ip saddr { 192.168.178.0/24 } tcp dport { 80, 443 } accept' in rules
+    assert 'ip saddr { 192.168.178.0/24 } tcp dport { 22 } accept' in rules
+    assert 'ip6 saddr { fe80::/10 } tcp dport { 22 } accept' in rules
+    assert 'dport { 6639 }' not in rules and 'dport { 1883 }' not in rules   # not switched on
+    assert 'tcp dport { 6053 }' in rules    # the ESPHome proxy is on unless mode=off
+
+    # several ranges, IPv4 and IPv6, in one list
+    conf.write_text('enabled=1\nssh=10.0.0.0/20, 192.168.178.0/24, fd00::/8\n')
+    rules = fw(env, 'rules').stdout
+    assert 'ip saddr { 10.0.0.0/20, 192.168.178.0/24 } tcp dport { 22 } accept' in rules
+    assert 'ip6 saddr { fd00::/8 } tcp dport { 22 } accept' in rules
+
+    # Home Assistant: its own address, or the resolved one, or the local network
+    (cfg / 'zwave.conf').write_text('mode=remote\n')
+    (cfg / 'radio.conf').write_text('mode=thread\n')
+    conf.write_text('enabled=1\nha=192.168.178.99\n')
+    assert 'ip saddr { 192.168.178.99 } tcp dport { 6639 } accept' in fw(env, 'rules').stdout
+    conf.write_text('enabled=1\nha=192.168.178.99\nha_follow=1\notbr_follow=1\n')
+    rules = fw(env, 'rules').stdout
+    assert 'ip saddr { 192.168.178.10 } tcp dport { 6639 } accept' in rules
+    assert 'ip saddr { 192.168.178.10 } tcp dport { 8081 } accept' in rules
+    (cfg / 'zwave.conf').write_text('mode=remote\nallow=192.168.178.55\n')   # the service's own address wins
+    assert 'ip saddr { 192.168.178.55 } tcp dport { 6639 } accept' in fw(env, 'rules').stdout
+    nores = dict(env, TOON_FW_HA_ADDR='')    # nothing resolved: the local network, not everyone
+    assert 'ip saddr { 192.168.178.0/24 } tcp dport { 8081 } accept' in fw(nores, 'rules').stdout
+
+    # no local network found (no address yet): the private ranges, never nothing
+    noaddr = dict(env, TOON_FW_LOCAL4='', TOON_FW_LOCAL6='')
+    rules = fw(noaddr, 'rules').stdout
+    assert 'ip saddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16 } tcp dport { 22 } accept' in rules
+    assert 'ip6 saddr { fc00::/7, fe80::/10 } tcp dport { 22 } accept' in rules
+
+    # bad lists are refused and change nothing
+    conf.write_text('enabled=1\n')
+    for bad in ['web=192.168.1.300', 'web=1.2.3.4, ::zz', 'ssh=300::1/200', 'ha=10.0.0.0/33', 'otbr=a.b.c.d', 'enabled=2']:
+        (folder / 'bad').write_text(bad + '\n')
+        r = fw(env, 'propose', str(folder / 'bad'))
+        assert r.returncode != 0 and not prop.exists(), bad
+
+    # propose, confirm
+    (folder / 'new').write_text('enabled=1\nweb=10.0.0.0/20\n')
+    assert fw(env, 'propose', str(folder / 'new')).returncode == 0
+    assert prop.exists() and 'enabled=1' in conf.read_text() and 'web=' not in conf.read_text()
+    s = status(env)
+    assert s['pending'] == '1' and 0 < int(s['seconds']) <= 2
+    assert 'ip saddr { 10.0.0.0/20 } tcp dport { 80, 443 } accept' in (folder / 'run/firewall.nft').read_text()
+    assert fw(env, 'confirm').returncode == 0
+    assert not prop.exists() and 'web=10.0.0.0/20' in conf.read_text() and status(env)['pending'] == '0'
+
+    # propose, then nobody confirms: back after the timeout, with a note
+    conf.write_text('enabled=1\n')
+    (folder / 'new').write_text('enabled=1\nweb=10.0.0.0/20\n')
+    fw(env, 'propose', str(folder / 'new'))
+    time.sleep(4)
+    assert not prop.exists() and 'web=' not in conf.read_text()
+    assert status(env)['reverted'] == 'timeout'
+    assert 'ip saddr { 192.168.178.0/24 } tcp dport { 80, 443 } accept' in (folder / 'run/firewall.nft').read_text()
+    fw(env, 'ack'); assert not notice.exists() and 'reverted' not in status(env)
+
+    # a late confirm of a change that already went back does nothing
+    fw(env, 'propose', str(folder / 'new')); fw(env, 'revert'); fw(env, 'confirm')
+    assert 'web=' not in conf.read_text() and status(env)['reverted'] == 'manual'
+    fw(env, 'ack')
+
+    # a reboot with a change waiting: it goes back
+    prop.write_text('enabled=1\nweb=10.0.0.0/20\n')
+    fw(env, 'start')
+    assert not prop.exists() and status(env)['reverted'] == 'reboot' and 'web=' not in conf.read_text()
+
+    # off at once, and off by default
+    fw(env, 'off')
+    assert status(env)['enabled'] == '0' and not (folder / 'run/firewall.nft').exists()
+    assert 'delete table inet toon_input' in (folder / 'nft.log').read_text()
+    os.remove(conf); assert status(env)['enabled'] == '0'
+    fw(env, 'start'); assert not (folder / 'run/firewall.nft').exists()
+
+    # a build without nft (the Toon 1): nothing happens
+    r = fw(dict(env, TOON_FW_NFT=str(folder / 'missing')), 'start')
+    assert r.returncode == 0 and r.stdout == ''
+print('ok: rules, several ranges, follow Home Assistant, bad lists, confirm, timeout, reboot, off, no nft')
