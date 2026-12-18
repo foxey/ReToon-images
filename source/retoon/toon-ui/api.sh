@@ -633,6 +633,65 @@ JSON
 	(sleep 1; /etc/init.d/S51toon-web restart) >/dev/null 2>&1 &
 	ok
 	;;
+"GET /firewall")
+	# the firewall (Toon 2): its settings and state, from toon-firewall status
+	reply "200 OK" "application/json"
+	if [ ! -x /usr/sbin/nft ] || [ ! -x /usr/bin/toon-firewall ]; then
+		echo '{"available":"0"}'
+	else
+		st=$(toon-firewall status 2>/dev/null)
+		printf '{"available":"1","client_ip":"%s"' "$(esc "${REMOTE_ADDR:-}")"
+		while IFS= read -r l; do
+			case ${l%%=*} in
+			*[!a-z0-9_]*|'') continue ;;
+			esac
+			printf ',"%s":"%s"' "${l%%=*}" "$(esc "${l#*=}")"
+		done <<EOT
+$st
+EOT
+		echo '}'
+	fi
+	;;
+"POST /firewall")
+	# try new settings: in force at once, back after two minutes or a reboot
+	# unless confirmed (POST /firewall/confirm). Switching off needs no confirmation.
+	[ -x /usr/bin/toon-firewall ] || fail "This ReToon has no firewall"
+	tmp=/tmp/toon-fw.$$
+	body | tr -d '\r' > $tmp.in || fail "Cannot read the settings" "500 Internal Server Error"
+	: > $tmp
+	for key in enabled web ssh ha ha_follow otbr otbr_follow; do
+		line=$(grep -m 1 "^$key=" $tmp.in) && echo "$line" >> $tmp
+	done
+	if grep -q '^enabled=1$' $tmp; then
+		msg=$(toon-firewall propose $tmp 2>&1) || { rm -f $tmp $tmp.in; fail "${msg:-The firewall settings did not load}"; }
+	else
+		# off: the settings kept so far stay for the next time
+		toon-firewall off || { rm -f $tmp $tmp.in; fail "Cannot write the settings" "500 Internal Server Error"; }
+	fi
+	rm -f $tmp $tmp.in
+	ok
+	;;
+"POST /firewall/confirm")
+	[ -x /usr/bin/toon-firewall ] || fail "This ReToon has no firewall"
+	toon-firewall confirm || fail "The firewall settings did not load" "500 Internal Server Error"
+	toon-firewall ack
+	ok
+	;;
+"POST /firewall/undo")
+	[ -x /usr/bin/toon-firewall ] || fail "This ReToon has no firewall"
+	toon-firewall revert undo
+	ok
+	;;
+"POST /firewall/off")
+	[ -x /usr/bin/toon-firewall ] || fail "This ReToon has no firewall"
+	toon-firewall off
+	ok
+	;;
+"POST /firewall/ack")
+	[ -x /usr/bin/toon-firewall ] || fail "This ReToon has no firewall"
+	toon-firewall ack
+	ok
+	;;
 "POST /ha/token")
 	# a token made by hand: try it on Home Assistant before keeping it, so
 	# a wrong address or token is said here, not only later on the card

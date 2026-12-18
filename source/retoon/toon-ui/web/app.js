@@ -2611,7 +2611,7 @@ const soon = (fn, gap) => {
 };
 const liveTh = soon(() => { if (tabShown('thermostat')) loadThState(); }, 3000);
 const liveOverview = soon(() => { if (tabShown('overview')) loadOverview().catch(() => {}); }, 10000);
-const liveSettings = soon(() => { if (tabShown('connections') || tabShown('overview') || tabShown('screen') || tabShown('system')) loadSettings().catch(() => {}); }, 3000);
+const liveSettings = soon(() => { if (tabShown('connections') || tabShown('overview') || tabShown('screen') || tabShown('security') || tabShown('system')) loadSettings().catch(() => {}); }, 3000);
 const liveConn = soon(() => { if (tabShown('connections')) loadConnStatus().catch(() => {}); }, 5000);
 const liveStatus = soon(() => { if (tabShown('system')) loadStatus().catch(() => {}); }, 10000);
 /* only the values a tab shows count, not each new measurement */
@@ -2709,6 +2709,150 @@ function masonry() {
 let resizeTimer;
 window.addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(masonry, 150); });
 
+/* ---- firewall (Toon 2) ------------------------------------------------------ */
+/* An address as [number, bits] (IPv4 32, IPv6 128); null when it is none. */
+function ipNum(text) {
+  let t = text.trim().split('%')[0];
+  const m4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(t);
+  if (m4) {
+    const o = m4.slice(1).map(Number);
+    return o.some(n => n > 255) ? null : [BigInt(((o[0] * 256 + o[1]) * 256 + o[2]) * 256 + o[3]), 32];
+  }
+  if (!/^[0-9a-f:.]+$/i.test(t) || !t.includes(':')) return null;
+  const last = t.lastIndexOf(':');
+  if (t.slice(last + 1).includes('.')) {	/* ::ffff:1.2.3.4 */
+    const v = ipNum(t.slice(last + 1));
+    if (!v || v[1] !== 32) return null;
+    t = `${t.slice(0, last + 1)}${(v[0] >> 16n).toString(16)}:${(v[0] & 0xffffn).toString(16)}`;
+  }
+  const halves = t.split('::');
+  if (halves.length > 2) return null;
+  const groups = h => (h ? h.split(':') : []);
+  const a = groups(halves[0]), b = halves.length === 2 ? groups(halves[1]) : [];
+  if (halves.length === 1 ? a.length !== 8 : a.length + b.length > 7) return null;
+  const all = halves.length === 1 ? a : [...a, ...Array(8 - a.length - b.length).fill('0'), ...b];
+  let n = 0n;
+  for (const g of all) {
+    if (!/^[0-9a-f]{1,4}$/i.test(g)) return null;
+    n = (n << 16n) + BigInt(parseInt(g, 16));
+  }
+  return [n, 128];
+}
+/* Is the address in the range ("x/len", or one address)? */
+function inRange(ip, range) {
+  let a = ipNum(ip);
+  if (a && a[1] === 128 && a[0] >> 32n === 0xffffn) a = [a[0] & 0xffffffffn, 32];	/* ::ffff:1.2.3.4 is IPv4 */
+  const [net, len] = range.trim().split('/');
+  const r = ipNum(net);
+  if (!a || !r || a[1] !== r[1]) return false;
+  const l = len === undefined ? r[1] : +len;
+  if (!(l >= 0 && l <= r[1])) return false;
+  const shift = BigInt(r[1] - l);
+  return (a[0] >> shift) === (r[0] >> shift);
+}
+const rangesOf = text => (text || '').split(/[,;\s]+/).filter(Boolean);
+
+const fw = $('#f-fw');
+let fwData = null, fwEdited = false, fwSecs = 0;
+const fwLocal = s => [...rangesOf(s.local4), ...rangesOf(s.local6).filter(r => !/^fe80:/i.test(r))].join(', ');
+
+function fwWarn() {	/* your own address is in neither the list nor the local network */
+  if (!fwData) return;
+  const ip = fwData.client_ip, local = [...rangesOf(fwData.local4), ...rangesOf(fwData.local6)];
+  for (const k of ['web', 'ssh']) {
+    const out = !!ip && ![...rangesOf(fw[k].value), ...local].some(r => inRange(ip, r));
+    $(`#fw-warn-${k}`).hidden = !out;
+    if (out) $(`#fw-warn-${k}`).textContent = T`Your address (${ip}) is not in this list and not in the local network: you could lock yourself out.`;
+  }
+}
+function fwFollow() {	/* a followed address cannot be typed over */
+  for (const k of ['ha', 'otbr']) {
+    const on = fw[`${k}_follow`].checked, box = fw[k];
+    box.readOnly = on;
+    box.placeholder = on ? 'Home Assistant is not connected yet: the local network is used' : '';
+    if (on) box.value = (fwData && fwData.ha_addr) || '';
+  }
+}
+function fwPending() {
+  const s = fwData, p = $('#fw-pending');
+  p.hidden = !s || s.pending !== '1';
+  if (!p.hidden) $('#fw-pending-text').textContent = T`They are in force now. If you do not confirm within ${fwSecs} seconds, or the ReToon restarts, the earlier settings come back.`;
+}
+async function loadFirewall() {
+  const s = fwData = await (await api('firewall')).json();
+  fw.hidden = s.available !== '1';
+  if (fw.hidden) return;
+  fwSecs = Math.max(0, +s.seconds || 0);
+  const on = s.enabled === '1';
+  const st = $('#fw-state');
+  st.className = 'state ' + (on ? 'ok' : '');
+  st.replaceChildren(el('b', { textContent: on ? (s.loaded === '1' ? 'The firewall is on' : 'On, but the rules did not load') : 'The firewall is off' }));
+  const why = { timeout: 'The change was not confirmed in time, so the earlier settings are back.',
+    reboot: 'The ReToon restarted before the change was confirmed, so the earlier settings are back.' };
+  $('#fw-reverted').hidden = !s.reverted;
+  if (s.reverted) $('#fw-reverted-text').textContent = why[s.reverted] || 'The change was undone.';
+  fwPending();
+  if (!fwEdited) {	/* what you are typing stays */
+    const def = fwLocal(s), fresh = s.configured !== '1';
+    fw.enabled.checked = on;
+    fw.web.value = s.web || def; fw.web.dataset.def = def;
+    fw.ssh.value = s.ssh || def; fw.ssh.dataset.def = def;
+    fw.ha_follow.checked = fresh || s.ha_follow === '1';
+    fw.otbr_follow.checked = fresh || s.otbr_follow === '1';
+    fw.ha.value = s.ha || s.ha_addr || def;
+    fw.otbr.value = s.otbr || s.ha_addr || def;
+    fwFollow();
+  } else if (fw.ha_follow.checked || fw.otbr_follow.checked) fwFollow();
+  fwWarn();
+  const names = [['Z-Wave (port 6639)', s.svc_zwave], ['ESPHome (port 6053)', s.svc_esphome], ['MQTT (port 1883)', s.svc_mqtt]];
+  $('#fw-services').replaceChildren(...names.map(([n, v]) => el('tr', {}, el('td', { textContent: n }),
+    el('td', { textContent: v || 'not listening' }))));
+}
+fw.addEventListener('input', ev => { if (ev.target.matches('input')) { fwEdited = true; fwWarn(); } });
+fw.addEventListener('change', ev => { if (ev.target.matches('[name$=_follow]')) { fwEdited = true; fwFollow(); } });
+fw.onsubmit = async ev => {
+  ev.preventDefault();
+  try {
+    if (!fw.enabled.checked) {
+      await api('firewall', lines({ enabled: 0 }));
+    } else {
+      const val = k => {	/* the local network that was shown is not a setting */
+        const v = rangesOf(fw[k].value).join(', ');
+        return k !== 'web' && k !== 'ssh' ? v : v === rangesOf(fw[k].dataset.def).join(', ') ? '' : v;
+      };
+      const body = { enabled: 1, web: val('web'), ssh: val('ssh'), ha_follow: fw.ha_follow.checked ? 1 : 0,
+        otbr_follow: fw.otbr_follow.checked ? 1 : 0 };
+      if (!fw.ha_follow.checked) body.ha = val('ha');
+      if (!fw.otbr_follow.checked) body.otbr = val('otbr');
+      for (const k of ['web', 'ssh', 'ha', 'otbr'])
+        for (const r of rangesOf(body[k])) {
+          const [net, len] = r.split('/');
+          if (!ipNum(net) || (len !== undefined && !(+len >= 0 && +len <= ipNum(net)[1])))
+            throw new Error(T`"${r}" is not an address or range`);
+        }
+      if ((!$('#fw-warn-web').hidden || !$('#fw-warn-ssh').hidden) &&
+          !confirm(T`Your address (${fwData.client_ip}) is not allowed by these settings. Apply them anyway? Without a confirmation they go back in a few minutes.`)) return;
+      await api('firewall', lines(body));
+    }
+    fwEdited = false;
+    say('Saved', 'ok');
+    loadFirewall().catch(fail);
+  } catch (e) { fail(e); }
+};
+const fwPost = (path, done) => async () => {
+  try { await api(`firewall/${path}`, ''); fwEdited = false; say(done, 'ok'); loadFirewall().catch(fail); } catch (e) { fail(e); }
+};
+$('#fw-keep').onclick = fwPost('confirm', 'Saved');
+$('#fw-undo').onclick = fwPost('undo', 'Undone');
+$('#fw-ack').onclick = fwPost('ack', 'Saved');
+let fwTick = 0;
+setInterval(() => {	/* the seconds left every second, the real state every third */
+  if (!tabShown('security')) return;
+  fwTick++;
+  if (fwData && fwData.pending === '1' && fwSecs > 0) { fwSecs--; fwPending(); }
+  if (fwTick % 3 === 0) loadFirewall().catch(() => {});
+}, 1000);
+
 /* ---- start ---------------------------------------------------------------------- */
 function showTab(name) {
   if (!$(`#tab-${name}`)) name = 'overview';
@@ -2720,6 +2864,7 @@ function showTab(name) {
   if (name === 'thermostat') loadThermostat();
   if (name === 'connections') { loadSettings().catch(fail); loadTopics(); loadConnStatus().catch(() => {}); }
   if (name === 'apps') drawApps().catch(fail);
+  if (name === 'security') { fwEdited = false; loadSettings().catch(fail); loadFirewall().catch(fail); }
   if (name === 'system') { loadSettings().catch(fail); loadStatus().catch(fail); loadUpdate().catch(fail); }
   try { localStorage.tab = name; } catch (e) { /* private window */ }
   masonry();
