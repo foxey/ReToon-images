@@ -16,6 +16,7 @@
     <button data-tab="thermostat">Thermostat</button>
     <button data-tab="connections">Connections</button>
     <button data-tab="apps">Apps</button>
+    <button data-tab="security">Security</button>
     <button data-tab="system">System</button>
   </nav>
   <span id="msg"></span>
@@ -579,6 +580,82 @@
   </div>
 </section>
 
+<section id="tab-security" hidden>
+  <div class="cards masonry" data-min="270">
+    <div class="card" data-col="1">
+      <h2>Security</h2>
+      <form id="f-pw">
+        <h3>Login for this web interface</h3>
+        <label>User name <input value="admin" disabled></label>
+        <label>New password <input id="pw-web" name="password" type="password" autocomplete="new-password" required></label>
+        <label>New password again <input name="password2" type="password" autocomplete="new-password" required></label>
+        <button class="primary" type="submit">Change password</button>
+        <p class="hint" data-help-for="pw-web">The password is also shown on the ReToon itself (tap the Home Assistant icon).</p>
+      </form>
+      <form id="f-rootpw" class="sub">
+        <h3>Password for SSH (user root)</h3>
+        <p class="hint" id="rootpw-state"></p>
+        <label>New password <input name="password" type="password" autocomplete="new-password" required></label>
+        <button class="primary" type="submit">Change password</button>
+        <p class="hint">It cannot be read back: if you lose it, the only way to get in again is "Back to factory defaults"
+        on the System page.</p>
+      </form>
+      <form id="f-web" class="sub">
+        <h3>Encryption</h3>
+        <label class="check"><input type="checkbox" name="http">Also allow plain http (not encrypted)</label>
+        <button class="primary" type="submit">Save</button>
+        <details><summary>About the certificate</summary>
+          <p class="hint">This page runs over https with a certificate this ReToon made itself, so your browser
+          warns once.</p>
+          <p class="hint" id="web-fp" style="word-break:break-all" translate="no"></p>
+        </details>
+      </form>
+    </div>
+
+    <form id="f-fw" class="card" data-col="2" hidden>
+      <h2>Firewall</h2>
+      <p class="state" id="fw-state"></p>
+      <div id="fw-pending" class="state" hidden>
+        <b>Keep these settings?</b>
+        <p class="hint" id="fw-pending-text"></p>
+        <div class="row">
+          <button type="button" class="primary" id="fw-keep">Keep</button>
+          <button type="button" id="fw-undo">Undo</button>
+        </div>
+      </div>
+      <div id="fw-reverted" class="state" hidden>
+        <b id="fw-reverted-text"></b>
+        <div class="row"><button type="button" id="fw-ack">OK</button></div>
+      </div>
+      <label class="check"><input type="checkbox" name="enabled">Firewall on</label>
+      <p class="hint">Off, the ReToon accepts connections from anywhere, as before. On, it only accepts what is
+      set below. Separate several ranges with commas, for example 10.0.0.0/20, 192.168.178.0/24.</p>
+      <h3>Web interface (ports 80 and 443)</h3>
+      <label>Also allowed <input name="web" autocomplete="off" spellcheck="false"></label>
+      <p class="hint warn" id="fw-warn-web" hidden></p>
+      <h3>SSH (port 22)</h3>
+      <label>Also allowed <input name="ssh" autocomplete="off" spellcheck="false"></label>
+      <p class="hint warn" id="fw-warn-ssh" hidden></p>
+      <h3>Home Assistant</h3>
+      <label>Address of Home Assistant <input name="ha" autocomplete="off" spellcheck="false"></label>
+      <label class="check"><input type="checkbox" name="ha_follow">Follow the address of Home Assistant</label>
+      <p class="hint">Used for Z-Wave, ESPHome and the MQTT listener when they have no address of their own.</p>
+      <h3>Thread REST API (port 8081)</h3>
+      <label>Allowed addresses <input name="otbr" autocomplete="off" spellcheck="false"></label>
+      <label class="check"><input type="checkbox" name="otbr_follow">Follow the address of Home Assistant</label>
+      <button class="primary" type="submit">Apply</button>
+      <p class="hint">The local network can always reach the web interface and SSH, whatever you enter, so you cannot
+      lock yourself out from home. Also always allowed: this ReToon itself, answers to its own requests, DHCP, ICMP,
+      and mDNS from the local network.</p>
+      <details><summary>Services that follow other settings</summary>
+        <p class="hint">These addresses come from the Z-Wave, ESPHome and MQTT settings, or from the
+        address of Home Assistant above.</p>
+        <table id="fw-services"></table>
+      </details>
+    </form>
+  </div>
+</section>
+
 <section id="tab-system" hidden>
   <div class="cards masonry" data-min="270">
     <form id="f-name" class="card" data-col="1">
@@ -631,36 +708,6 @@
         <p class="hint"><code>/mnt/data/toon-os/sounds</code></p>
       </details>
     </form>
-
-    <div class="card" data-col="3">
-      <h2>Security</h2>
-      <form id="f-pw">
-        <h3>Login for this web interface</h3>
-        <label>User name <input value="admin" disabled></label>
-        <label>New password <input id="pw-web" name="password" type="password" autocomplete="new-password" required></label>
-        <label>New password again <input name="password2" type="password" autocomplete="new-password" required></label>
-        <button class="primary" type="submit">Change password</button>
-        <p class="hint" data-help-for="pw-web">The password is also shown on the ReToon itself (tap the Home Assistant icon).</p>
-      </form>
-      <form id="f-rootpw" class="sub">
-        <h3>Password for SSH (user root)</h3>
-        <p class="hint" id="rootpw-state"></p>
-        <label>New password <input name="password" type="password" autocomplete="new-password" required></label>
-        <button class="primary" type="submit">Change password</button>
-        <p class="hint">It cannot be read back: if you lose it, the only way to get in again is "Factory defaults"
-        below.</p>
-      </form>
-      <form id="f-web" class="sub">
-        <h3>Encryption</h3>
-        <label class="check"><input type="checkbox" name="http">Also allow plain http (not encrypted)</label>
-        <button class="primary" type="submit">Save</button>
-        <details><summary>About the certificate</summary>
-          <p class="hint">This page runs over https with a certificate this ReToon made itself, so your browser
-          warns once.</p>
-          <p class="hint" id="web-fp" style="word-break:break-all" translate="no"></p>
-        </details>
-      </form>
-    </div>
 
     <div class="card" data-col="4">
       <h2>Details</h2>

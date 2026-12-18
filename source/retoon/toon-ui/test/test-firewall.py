@@ -24,7 +24,7 @@ def fw(env, *args):
 
 
 def status(env):
-    return dict(l.split('=', 1) for l in fw(env, 'status').stdout.split())
+    return dict(l.split('=', 1) for l in fw(env, 'status').stdout.splitlines())
 
 
 with tempfile.TemporaryDirectory() as d:
@@ -36,37 +36,47 @@ with tempfile.TemporaryDirectory() as d:
     conf.write_text('enabled=1\n')
     rules = fw(env, 'rules').stdout
     assert 'policy drop' in rules and 'iif lo accept' in rules and 'ct state established,related accept' in rules
-    assert 'ip saddr { 192.168.178.0/24 } tcp dport { 80, 443 } accept' in rules
-    assert 'ip saddr { 192.168.178.0/24 } tcp dport { 22 } accept' in rules
-    assert 'ip6 saddr { fe80::/10 } tcp dport { 22 } accept' in rules
+    assert 'ip saddr 192.168.178.0/24 tcp dport { 80, 443 } accept' in rules
+    assert 'ip saddr 192.168.178.0/24 tcp dport { 22 } accept' in rules
+    assert 'ip6 saddr fe80::/10 tcp dport { 22 } accept' in rules
+    assert 'ip saddr 192.168.178.0/24 udp dport { 5353 } accept' in rules
+    assert '{ 192' not in rules.replace('{ 5353', '').replace('{ 80', '').replace('{ 22', '')  # no source lists in one set
     assert 'dport { 6639 }' not in rules and 'dport { 1883 }' not in rules   # not switched on
     assert 'tcp dport { 6053 }' in rules    # the ESPHome proxy is on unless mode=off
 
-    # several ranges, IPv4 and IPv6, in one list
+    # several ranges, IPv4 and IPv6, in one list: one rule each, next to the local network that is always there
     conf.write_text('enabled=1\nssh=10.0.0.0/20, 192.168.178.0/24, fd00::/8\n')
     rules = fw(env, 'rules').stdout
-    assert 'ip saddr { 10.0.0.0/20, 192.168.178.0/24 } tcp dport { 22 } accept' in rules
-    assert 'ip6 saddr { fd00::/8 } tcp dport { 22 } accept' in rules
+    assert 'ip saddr 10.0.0.0/20 tcp dport { 22 } accept' in rules
+    assert rules.count('ip saddr 192.168.178.0/24 tcp dport { 22 } accept') == 2   # listed again: harmless
+    assert 'ip6 saddr fd00::/8 tcp dport { 22 } accept' in rules and 'ip6 saddr fe80::/10 tcp dport { 22 } accept' in rules
+    assert 'ip saddr 10.0.0.0/20 tcp dport { 80, 443 }' not in rules   # web did not ask for it
+
+    # the local network cannot be taken away
+    conf.write_text('enabled=1\nweb=10.9.0.0/16\n')
+    rules = fw(env, 'rules').stdout
+    assert 'ip saddr 10.9.0.0/16 tcp dport { 80, 443 } accept' in rules and 'ip saddr 192.168.178.0/24 tcp dport { 80, 443 } accept' in rules
 
     # Home Assistant: its own address, or the resolved one, or the local network
     (cfg / 'zwave.conf').write_text('mode=remote\n')
     (cfg / 'radio.conf').write_text('mode=thread\n')
     conf.write_text('enabled=1\nha=192.168.178.99\n')
-    assert 'ip saddr { 192.168.178.99 } tcp dport { 6639 } accept' in fw(env, 'rules').stdout
+    assert 'ip saddr 192.168.178.99 tcp dport { 6639 } accept' in fw(env, 'rules').stdout
     conf.write_text('enabled=1\nha=192.168.178.99\nha_follow=1\notbr_follow=1\n')
     rules = fw(env, 'rules').stdout
-    assert 'ip saddr { 192.168.178.10 } tcp dport { 6639 } accept' in rules
-    assert 'ip saddr { 192.168.178.10 } tcp dport { 8081 } accept' in rules
+    assert 'ip saddr 192.168.178.10 tcp dport { 6639 } accept' in rules
+    assert 'ip saddr 192.168.178.10 tcp dport { 8081 } accept' in rules
     (cfg / 'zwave.conf').write_text('mode=remote\nallow=192.168.178.55\n')   # the service's own address wins
-    assert 'ip saddr { 192.168.178.55 } tcp dport { 6639 } accept' in fw(env, 'rules').stdout
+    assert 'ip saddr 192.168.178.55 tcp dport { 6639 } accept' in fw(env, 'rules').stdout
     nores = dict(env, TOON_FW_HA_ADDR='')    # nothing resolved: the local network, not everyone
-    assert 'ip saddr { 192.168.178.0/24 } tcp dport { 8081 } accept' in fw(nores, 'rules').stdout
+    assert 'ip saddr 192.168.178.0/24 tcp dport { 8081 } accept' in fw(nores, 'rules').stdout
 
     # no local network found (no address yet): the private ranges, never nothing
     noaddr = dict(env, TOON_FW_LOCAL4='', TOON_FW_LOCAL6='')
     rules = fw(noaddr, 'rules').stdout
-    assert 'ip saddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16 } tcp dport { 22 } accept' in rules
-    assert 'ip6 saddr { fc00::/7, fe80::/10 } tcp dport { 22 } accept' in rules
+    for net in ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '169.254.0.0/16']:
+        assert 'ip saddr %s tcp dport { 22 } accept' % net in rules
+    assert 'ip6 saddr fc00::/7 tcp dport { 22 } accept' in rules and 'ip6 saddr fe80::/10 tcp dport { 22 } accept' in rules
 
     # bad lists are refused and change nothing
     conf.write_text('enabled=1\n')
@@ -81,7 +91,7 @@ with tempfile.TemporaryDirectory() as d:
     assert prop.exists() and 'enabled=1' in conf.read_text() and 'web=' not in conf.read_text()
     s = status(env)
     assert s['pending'] == '1' and 0 < int(s['seconds']) <= 2
-    assert 'ip saddr { 10.0.0.0/20 } tcp dport { 80, 443 } accept' in (folder / 'run/firewall.nft').read_text()
+    assert 'ip saddr 10.0.0.0/20 tcp dport { 80, 443 } accept' in (folder / 'run/firewall.nft').read_text()
     assert fw(env, 'confirm').returncode == 0
     assert not prop.exists() and 'web=10.0.0.0/20' in conf.read_text() and status(env)['pending'] == '0'
 
@@ -92,13 +102,26 @@ with tempfile.TemporaryDirectory() as d:
     time.sleep(4)
     assert not prop.exists() and 'web=' not in conf.read_text()
     assert status(env)['reverted'] == 'timeout'
-    assert 'ip saddr { 192.168.178.0/24 } tcp dport { 80, 443 } accept' in (folder / 'run/firewall.nft').read_text()
+    assert 'ip saddr 10.0.0.0/20' not in (folder / 'run/firewall.nft').read_text()
     fw(env, 'ack'); assert not notice.exists() and 'reverted' not in status(env)
 
     # a late confirm of a change that already went back does nothing
     fw(env, 'propose', str(folder / 'new')); fw(env, 'revert'); fw(env, 'confirm')
     assert 'web=' not in conf.read_text() and status(env)['reverted'] == 'manual'
     fw(env, 'ack')
+
+    # undo from the web interface: back at once, no note
+    fw(env, 'propose', str(folder / 'new')); fw(env, 'revert', 'undo')
+    assert not prop.exists() and not notice.exists() and status(env)['pending'] == '0'
+
+    # status tells the web interface the settings in force, and who may use each service
+    (cfg / 'zwave.conf').write_text('mode=remote\n'); (cfg / 'radio.conf').write_text('mode=thread\n')
+    conf.write_text('enabled=1\nssh=10.0.0.0/20, 192.168.178.0/24\nha_follow=1\n')
+    out = status(env)
+    assert out['ssh'] == '10.0.0.0/20, 192.168.178.0/24' and out['ha_follow'] == '1' and out['configured'] == '1'
+    assert out['local4'] == '192.168.178.0/24' and out['ha_addr'] == '192.168.178.10'
+    assert out['svc_zwave'] == '192.168.178.10' and out['svc_otbr'] == '192.168.178.0/24' and out['svc_mqtt'] == ''
+    conf.write_text('enabled=1\n')
 
     # a reboot with a change waiting: it goes back
     prop.write_text('enabled=1\nweb=10.0.0.0/20\n')

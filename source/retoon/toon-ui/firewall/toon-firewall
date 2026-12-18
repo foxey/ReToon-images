@@ -13,7 +13,8 @@
 #                              go back after TIMEOUT seconds or a reboot unless
 #                              confirmed
 #   toon-firewall confirm      keep the proposed settings
-#   toon-firewall revert [why] go back to the confirmed settings now
+#   toon-firewall revert [why] go back to the confirmed settings now (why: manual,
+#                              timeout, reboot: a popup says so; undo: silently)
 #   toon-firewall off          switch off, at once (loosens, so it needs no confirmation)
 #   toon-firewall on           propose the confirmed settings with enabled=1
 #   toon-firewall status       key=value lines for the web interface
@@ -22,14 +23,16 @@
 #
 # Settings (firewall.conf), all optional:
 #   enabled=1
-#   web=10.0.0.0/20,192.168.178.0/24   who may reach the web interface (80, 443)
-#   ssh=...                            who may reach SSH (22)
+#   web=10.0.0.0/20,192.168.178.0/24   who else may reach the web interface (80, 443)
+#   ssh=...                            who else may reach SSH (22)
+#                                      (the local network always may)
 #   ha=192.168.1.10                    Home Assistant: the default source for
 #                                      the services below
 #   ha_follow=1                        take ha= from the address toon-ui resolved
 #   otbr=...  otbr_follow=1            who may use the Thread REST API (8081)
-# An empty web= or ssh= means the local network (this Toon's address and
-# netmask, found when the rules are made).
+# The local network (this Toon's address and netmask, found when the rules are
+# made) always may use the web interface and SSH. An empty ha= or otbr= means
+# the local network too.
 DIR=${TOON_FW_DIR:-/mnt/data/toon-os/config}
 RUN=${TOON_FW_RUN:-/run/toon}
 NFT=${TOON_FW_NFT:-/usr/sbin/nft}
@@ -105,7 +108,7 @@ ha_resolved() {
 }
 
 # src_list F KEY DEFAULT: the sources for KEY of settings file F
-#   KEY=web|ssh: its list, else the local network
+#   KEY=web|ssh: its list (gen adds the local network to it)
 #   KEY=ha|otbr: its list, or (KEY_follow=1) Home Assistant's resolved address,
 #                else the local network
 # Sets S4 and S6. Status 1 for a bad list.
@@ -119,33 +122,47 @@ src_list() {
 		check_list "$v" || return 1
 		S4=$A4; S6=$A6
 	else
-		check_list "$(local4)"; S4=$A4
-		check_list "$(local6)"; S6=$A6
-		[ -n "$S4" ] || S4=$FALLBACK4
-		[ -n "$S6" ] || S6=$FALLBACK6
+		case $key in
+		web|ssh) S4=; S6= ;;	# only the local network, which gen adds
+		*)
+			check_list "$(local4)"; S4=$A4
+			check_list "$(local6)"; S6=$A6
+			[ -n "$S4" ] || S4=$FALLBACK4
+			[ -n "$S6" ] || S6=$FALLBACK6 ;;
+		esac
 	fi
 	return 0
 }
 
 # ---- rules -----------------------------------------------------------------
 
-# rule PORTS V4LIST V6LIST: accept TCP to PORTS from those sources
+# rule PROTO PORTS V4LIST V6LIST: accept PROTO to PORTS from each source, one
+# rule a source: nft refuses overlapping or repeated ranges in one set, and a
+# list from the web interface may have them
 rule() {
-	[ -n "$2" ] && echo "		ip saddr { $2 } tcp dport { $1 } accept"
-	[ -n "$3" ] && echo "		ip6 saddr { $3 } tcp dport { $1 } accept"
+	for a in $(echo "$3" | tr ',' ' '); do
+		echo "		ip saddr $a $1 dport { $2 } accept"
+	done
+	for a in $(echo "$4" | tr ',' ' '); do
+		echo "		ip6 saddr $a $1 dport { $2 } accept"
+	done
 	return 0
 }
 
 # gen F: the whole rule set for settings file F (stdout). Status 1 for bad settings.
+# Web and SSH are always open to the local network, whatever else is listed
+# (the floor that keeps the person at the web interface from locking out).
 gen() {
 	f=$1
-	src_list "$f" web || { echo "bad web list" >&2; return 1; }; W4=$S4; W6=$S6
-	src_list "$f" ssh || { echo "bad ssh list" >&2; return 1; }; K4=$S4; K6=$S6
-	src_list "$f" ha || { echo "bad Home Assistant list" >&2; return 1; }; H4=$S4; H6=$S6
-	src_list "$f" otbr || { echo "bad Thread list" >&2; return 1; }; O4=$S4
 	check_list "$(local4)"; L4=$A4; check_list "$(local6)"; L6=$A6
 	[ -n "$L4" ] || L4=$FALLBACK4
 	[ -n "$L6" ] || L6=$FALLBACK6
+	src_list "$f" web || { echo "bad web list" >&2; return 1; }
+	W4=$L4${S4:+, $S4}; W6=$L6${S6:+, $S6}
+	src_list "$f" ssh || { echo "bad ssh list" >&2; return 1; }
+	K4=$L4${S4:+, $S4}; K6=$L6${S6:+, $S6}
+	src_list "$f" ha || { echo "bad Home Assistant list" >&2; return 1; }; H4=$S4
+	src_list "$f" otbr || { echo "bad Thread list" >&2; return 1; }; O4=$S4
 	cat <<EOT
 table $TABLE
 delete table $TABLE
@@ -160,21 +177,20 @@ table $TABLE {
 		udp sport 67 udp dport 68 accept
 		ip6 saddr fe80::/10 udp sport 547 udp dport 546 accept
 EOT
-	[ -n "$L4" ] && echo "		ip saddr { $L4 } udp dport 5353 accept"
-	[ -n "$L6" ] && echo "		ip6 saddr { $L6 } udp dport 5353 accept"
-	rule "80, 443" "$W4" "$W6"
-	rule 22 "$K4" "$K6"
+	rule udp 5353 "$L4" "$L6"
+	rule tcp "80, 443" "$W4" "$W6"
+	rule tcp 22 "$K4" "$K6"
 	# the services that listen on the network, as far as they are switched on
 	[ "$(val $DIR/zwave.conf mode)" = remote ] && {
 		z=$(val $DIR/zwave.conf allow)
-		if [ -n "$z" ] && check_list "$z"; then rule 6639 "$A4" ""; else rule 6639 "$H4" ""; fi
+		if [ -n "$z" ] && check_list "$z"; then rule tcp 6639 "$A4" ""; else rule tcp 6639 "$H4" ""; fi
 	}
 	[ "$(val $DIR/esphome.conf mode)" != off ] && {
 		z=$(val $DIR/esphome.conf allow)
-		if [ -n "$z" ] && check_list "$z"; then rule 6053 "$A4" ""; else rule 6053 "$H4" ""; fi
+		if [ -n "$z" ] && check_list "$z"; then rule tcp 6053 "$A4" ""; else rule tcp 6053 "$H4" ""; fi
 	}
-	[ "$(val $DIR/broker.conf lan)" = 1 ] && rule 1883 "$H4" ""
-	[ "$(val $DIR/radio.conf mode)" = thread ] && rule 8081 "$O4" ""
+	[ "$(val $DIR/broker.conf lan)" = 1 ] && rule tcp 1883 "$H4" ""
+	[ "$(val $DIR/radio.conf mode)" = thread ] && rule tcp 8081 "$O4" ""
 	cat <<EOT
 	}
 }
@@ -243,12 +259,14 @@ confirm() {
 	load_conf "$CONF"
 }
 
-revert() {	# reason: timeout, reboot or by hand
+revert() {	# reason: timeout, reboot, manual (a note and a popup) or undo (asked for by the person who sees it: neither)
 	[ -f "$PROP" ] || return 0
-	rw; rm -f "$PROP"; echo "reason=${1:-manual}" > "$NOTICE"; ro
+	rw; rm -f "$PROP"
+	[ "$1" = undo ] || echo "reason=${1:-manual}" > "$NOTICE"
+	ro
 	rm -f "$TIMER"
 	load_conf "$CONF"
-	notice </dev/null >/dev/null 2>&1 &
+	[ "$1" = undo ] || notice </dev/null >/dev/null 2>&1 &
 }
 
 # ---- the popup for a revert (see notify.c) ----------------------------------
@@ -319,6 +337,7 @@ case "$1" in
   status)
 	f=$(active)
 	echo "enabled=$([ "$(val "$f" enabled)" = 1 ] && echo 1 || echo 0)"
+	echo "configured=$([ -f "$CONF" ] && echo 1 || echo 0)"
 	echo "loaded=$($NFT list table $TABLE >/dev/null 2>&1 && echo 1 || echo 0)"
 	if [ -f "$PROP" ]; then
 		echo "pending=1"
@@ -327,6 +346,16 @@ case "$1" in
 		echo "pending=0"
 	fi
 	[ -f "$NOTICE" ] && echo "reverted=$(val "$NOTICE" reason)"
+	# the settings in force, and what they are made from
+	for k in web ssh ha ha_follow otbr otbr_follow; do echo "$k=$(val "$f" $k)"; done
+	echo "local4=$(local4)"
+	echo "local6=$(local6)"
+	echo "ha_addr=$(ha_resolved)"
+	# who may use each service that listens on the network, from the rules
+	r=$(gen "$f" 2>/dev/null)
+	for svc in zwave:6639 esphome:6053 mqtt:1883 otbr:8081; do
+		echo "svc_${svc%%:*}=$(echo "$r" | sed -n "s/^[[:space:]]*ip saddr \(.*\) tcp dport { ${svc##*:} } accept/\1/p" | tr '\n' ',' | sed 's/,$//; s/,/, /g')"
+	done
 	;;
   notice) notice ;;
   ack) ack ;;
