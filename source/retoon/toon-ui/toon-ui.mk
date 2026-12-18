@@ -77,6 +77,19 @@ define TOON_UI_INSTALL_INIT_SYSV
 	done
 endef
 
+# the host firewall (toon-firewall): only where nftables is in the image, so
+# not on the Toon 1
+ifeq ($(BR2_PACKAGE_NFTABLES),y)
+TOON_UI_DEPENDENCIES += nftables
+define TOON_UI_INSTALL_FIREWALL
+	$(INSTALL) -D -m 0755 $(TOON_UI_PKGDIR)/firewall/toon-firewall $(TARGET_DIR)/usr/bin/toon-firewall
+	$(INSTALL) -D -m 0755 $(TOON_UI_PKGDIR)/firewall/S39toon-firewall $(TARGET_DIR)/etc/init.d/S39toon-firewall
+	$(INSTALL) -D -m 0755 $(TOON_UI_PKGDIR)/firewall/udhcpc-toon-firewall \
+		$(TARGET_DIR)/usr/share/udhcpc/default.script.d/toon-firewall
+endef
+TOON_UI_POST_INSTALL_TARGET_HOOKS += TOON_UI_INSTALL_FIREWALL
+endif
+
 # the static toon-splash for the Toon 1 boot manager (board/quby/toon1/mkinitrd.sh);
 # only the Toon 1 (ARM926) has one
 ifeq ($(BR2_arm926t),y)

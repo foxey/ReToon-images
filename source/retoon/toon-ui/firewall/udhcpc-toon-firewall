@@ -1,0 +1,9 @@
+#!/bin/sh
+# udhcpc hook: the firewall's local network is the one the Toon is on at the
+# moment, see /usr/bin/toon-firewall.
+case "$1" in
+  bound|renew|deconfig)
+	(sleep 2; /usr/bin/toon-firewall check) >/dev/null 2>&1 &
+	;;
+esac
+exit 0

@@ -1,0 +1,20 @@
+#!/bin/sh
+# The host firewall of the Toon 2, off unless config/firewall.conf says
+# enabled=1 (web interface, Security). See /usr/bin/toon-firewall.
+# The rules wait for the addresses the Toon has: toon-firewall watch (and the
+# DHCP hook) make them again when those change.
+PIDFILE=/var/run/toon-firewall.pid
+case "$1" in
+  start)
+	/usr/bin/toon-firewall start
+	start-stop-daemon -S -q -b -m -p $PIDFILE -x /usr/bin/toon-firewall -- watch
+	;;
+  stop)
+	start-stop-daemon -K -q -p $PIDFILE
+	/usr/bin/toon-firewall stop
+	;;
+  restart)
+	$0 stop; sleep 1; $0 start
+	;;
+esac
+exit 0
