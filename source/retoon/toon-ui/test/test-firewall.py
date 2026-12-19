@@ -7,7 +7,7 @@ from pathlib import Path
 
 script = Path(__file__).parent / '../firewall/toon-firewall'
 ENV = {'PATH': os.environ['PATH'], 'TOON_FW_LOCAL4': '192.168.178.0/24', 'TOON_FW_LOCAL6': 'fe80::/10',
-       'TOON_FW_HA_ADDR': '192.168.178.10', 'TOON_FW_NO_NOTICE': '1', 'TOON_FW_TIMEOUT': '2'}
+       'TOON_FW_HA_ADDR': '192.168.178.10', 'TOON_FW_NO_NOTICE': '1', 'TOON_FW_STATUS_TTL': '0', 'TOON_FW_TIMEOUT': '2'}
 
 
 def make(folder):
@@ -142,4 +142,15 @@ with tempfile.TemporaryDirectory() as d:
     # a build without nft (the Toon 1): nothing happens
     r = fw(dict(env, TOON_FW_NFT=str(folder / 'missing')), 'start')
     assert r.returncode == 0 and r.stdout == ''
-print('ok: rules, several ranges, follow Home Assistant, bad lists, confirm, timeout, reboot, off, no nft')
+
+    # status is reused for a few seconds, but any command that changes something drops it
+    cached = dict(env, TOON_FW_STATUS_TTL='30')
+    conf.write_text('enabled=1\n')
+    assert status(cached)['enabled'] == '1'
+    conf.write_text('enabled=0\n')                       # written behind its back: the old answer
+    assert status(cached)['enabled'] == '1'
+    fw(cached, 'off')                                      # a command: fresh again
+    assert status(cached)['enabled'] == '0'
+    assert status(env)['enabled'] == '0'                   # ttl 0: never reused
+
+print('ok: rules, several ranges, follow Home Assistant, bad lists, confirm, timeout, reboot, off, no nft, status cache')

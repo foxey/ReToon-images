@@ -41,6 +41,7 @@ CONF=$DIR/firewall.conf		# the confirmed settings
 PROP=$DIR/firewall.proposed	# a change that is not confirmed yet (on p4: it outlives the timer, not the reboot)
 NOTICE=$DIR/firewall.notice	# why the last change went back, until it was seen
 LOADED=$RUN/firewall.nft	# the rules in force
+STATUS=$RUN/firewall.status	# the last answer of status, for a few seconds (the web page asks every 3 s)
 TIMER=$RUN/firewall.timer	# "id deadline" while a change waits for its confirmation
 TABLE="inet toon_input"
 # when the local network cannot be found (no address yet): the private ranges
@@ -298,7 +299,36 @@ ack() {
 
 # ---- commands ---------------------------------------------------------------
 
+status_text() {
+	# the address lookups run ip and toon-bus, and gen asks for them once per
+	# source list: look them up once and hand them on through the overrides
+	TOON_FW_LOCAL4=$(local4); TOON_FW_LOCAL6=$(local6); TOON_FW_HA_ADDR=$(ha_resolved)
+	f=$(active)
+	echo "enabled=$([ "$(val "$f" enabled)" = 1 ] && echo 1 || echo 0)"
+	echo "configured=$([ -f "$CONF" ] && echo 1 || echo 0)"
+	echo "loaded=$($NFT list table $TABLE >/dev/null 2>&1 && echo 1 || echo 0)"
+	if [ -f "$PROP" ]; then
+		echo "pending=1"
+		echo "seconds=$(( $(cut -d' ' -f2 "$TIMER" 2>/dev/null || echo 0) - $(date +%s) ))"
+	else
+		echo "pending=0"
+	fi
+	[ -f "$NOTICE" ] && echo "reverted=$(val "$NOTICE" reason)"
+	# the settings in force, and what they are made from
+	for k in web ssh ha ha_follow otbr otbr_follow; do echo "$k=$(val "$f" $k)"; done
+	echo "local4=$TOON_FW_LOCAL4"
+	echo "local6=$TOON_FW_LOCAL6"
+	echo "ha_addr=$TOON_FW_HA_ADDR"
+	# who may use each service that listens on the network, from the rules
+	r=$(gen "$f" 2>/dev/null)
+	for svc in zwave:6639 esphome:6053 mqtt:1883 otbr:8081; do
+		echo "svc_${svc%%:*}=$(echo "$r" | sed -n "s/^[[:space:]]*ip saddr \(.*\) tcp dport { ${svc##*:} } accept/\1/p" | tr '\n' ',' | sed 's/,$//; s/,/, /g')"
+	done
+}
+
 [ -x "$NFT" ] || exit 0	# not a Toon 2 build
+
+case "$1" in status|rules) ;; *) rm -f "$STATUS" "$STATUS.new" ;; esac
 
 case "$1" in
   start)
@@ -341,30 +371,15 @@ case "$1" in
 	propose "$RUN/firewall.on"; r=$?; rm -f "$RUN/firewall.on"; exit $r
 	;;
   status)
-	# the address lookups run ip and toon-bus, and gen asks for them once per
-	# source list: look them up once and hand them on through the overrides
-	TOON_FW_LOCAL4=$(local4); TOON_FW_LOCAL6=$(local6); TOON_FW_HA_ADDR=$(ha_resolved)
-	f=$(active)
-	echo "enabled=$([ "$(val "$f" enabled)" = 1 ] && echo 1 || echo 0)"
-	echo "configured=$([ -f "$CONF" ] && echo 1 || echo 0)"
-	echo "loaded=$($NFT list table $TABLE >/dev/null 2>&1 && echo 1 || echo 0)"
-	if [ -f "$PROP" ]; then
-		echo "pending=1"
-		echo "seconds=$(( $(cut -d' ' -f2 "$TIMER" 2>/dev/null || echo 0) - $(date +%s) ))"
-	else
-		echo "pending=0"
+	# a recent answer is reused (not while a change waits: its countdown must be right);
+	# every other command throws it away
+	now=$(date +%s)
+	if [ ! -f "$PROP" ] && [ -f "$STATUS" ] && t=$(date -r "$STATUS" +%s 2>/dev/null) && [ $((now - t)) -lt "${TOON_FW_STATUS_TTL:-5}" ]; then
+		cat "$STATUS"; exit 0
 	fi
-	[ -f "$NOTICE" ] && echo "reverted=$(val "$NOTICE" reason)"
-	# the settings in force, and what they are made from
-	for k in web ssh ha ha_follow otbr otbr_follow; do echo "$k=$(val "$f" $k)"; done
-	echo "local4=$TOON_FW_LOCAL4"
-	echo "local6=$TOON_FW_LOCAL6"
-	echo "ha_addr=$TOON_FW_HA_ADDR"
-	# who may use each service that listens on the network, from the rules
-	r=$(gen "$f" 2>/dev/null)
-	for svc in zwave:6639 esphome:6053 mqtt:1883 otbr:8081; do
-		echo "svc_${svc%%:*}=$(echo "$r" | sed -n "s/^[[:space:]]*ip saddr \(.*\) tcp dport { ${svc##*:} } accept/\1/p" | tr '\n' ',' | sed 's/,$//; s/,/, /g')"
-	done
+	status_text > "$STATUS.new"
+	cat "$STATUS.new"
+	if [ -f "$PROP" ]; then rm -f "$STATUS.new"; else mv "$STATUS.new" "$STATUS"; fi
 	;;
   notice) notice ;;
   ack) ack ;;
