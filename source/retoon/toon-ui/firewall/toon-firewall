@@ -328,7 +328,7 @@ status_text() {
 
 [ -x "$NFT" ] || exit 0	# not a Toon 2 build
 
-case "$1" in status|rules) ;; *) rm -f "$STATUS" "$STATUS.new" ;; esac
+case "$1" in status|rules) ;; *) rm -f "$STATUS" ;; esac
 
 case "$1" in
   start)
@@ -375,11 +375,13 @@ case "$1" in
 	# every other command throws it away
 	now=$(date +%s)
 	if [ ! -f "$PROP" ] && [ -f "$STATUS" ] && t=$(date -r "$STATUS" +%s 2>/dev/null) && [ $((now - t)) -lt "${TOON_FW_STATUS_TTL:-5}" ]; then
-		cat "$STATUS"; exit 0
+		out=$(cat "$STATUS" 2>/dev/null) && [ -n "$out" ] && { echo "$out"; exit 0; }
 	fi
-	status_text > "$STATUS.new"
-	cat "$STATUS.new"
-	if [ -f "$PROP" ]; then rm -f "$STATUS.new"; else mv "$STATUS.new" "$STATUS"; fi
+	# the answer is kept in a variable and written under a name of its own: runs that
+	# overlap (the web page, a shell, a command that clears the cache) cannot take it from each other
+	out=$(status_text)
+	echo "$out"
+	[ -f "$PROP" ] || { echo "$out" > "$STATUS.$$" && mv "$STATUS.$$" "$STATUS"; } 2>/dev/null
 	;;
   notice) notice ;;
   ack) ack ;;
