@@ -41,7 +41,12 @@ was unusably slow. The native screen idles at a few percent.
   chosen for a single card stay as they are.
 - **Dimmed:** when the screen dims, the home page can show a page of its
   own, full screen without the bar (a big clock, for example). The touch that
-  wakes the screen only shows the normal home page; it presses nothing.
+  wakes the screen, dimmed or off, with or without such a page, only wakes
+  it and presses nothing; from the dimmed page it shows the normal home page.
+  With "Buttons work at once on the dimmed screen" (web interface, Screen,
+  Brightness) a touch on a dimmed screen that still shows the page also
+  presses what is under it. On a screen that is off, or on a page of its own
+  for the dimmed screen, the first touch always only wakes.
 - **Screen off at night** (web interface, Screen, Brightness): while the
   thermostat is on Sleep ("Screen off while the thermostat is on Sleep"),
   and/or between two times ("Screen off from ... until ...", for example
@@ -57,7 +62,8 @@ was unusably slow. The native screen idles at a few percent.
 - **Tiles:** a tap switches lights, switches, fans and input booleans, runs
   scenes and scripts, presses buttons and toggles media playback. Locks,
   covers and alarms are not switched by a plain tap.
-- **WiFi icon:** opens the WiFi screen. It also opens by itself when no WiFi
+- **WiFi icon:** opens the WiFi screen; a long press opens the window with the
+  address, user name and password of the web interface. The WiFi screen also opens by itself when no WiFi
   is configured, or when the connection has been down for a minute. A failed
   attempt puts the previous settings back.
 - **Home Assistant icon:** green when connected. Tap it for the address, user
