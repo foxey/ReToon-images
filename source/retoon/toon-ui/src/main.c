@@ -197,12 +197,151 @@ const char *mdi(const char *name, const char *fallback)
 
 static lv_obj_t *info_win;
 
+/* ---- the firewall switch (Toon 2: only where toon-firewall is installed) ----
+
+ * On the info screen, so that it is within reach when the network is not: a
+ * firewall that was set up wrongly can be switched off here. Switching on is a
+ * change that is tried first: toon-firewall puts it in force and keeps it two
+ * minutes, until it is kept (here or in the web interface) or the Toon
+ * restarts. The state is read from the files toon-firewall keeps, and a
+ * message box asks while a change waits, wherever it was made. */
+#define FW_BIN		"/usr/bin/toon-firewall"
+#define FW_CONF		CONFIG_DIR "/firewall.conf"
+#define FW_PROPOSED	CONFIG_DIR "/firewall.proposed"
+
+static lv_obj_t *fw_switch, *fw_label, *fw_box;
+static lv_timer_t *fw_timer;
+static void fw_ask(void);
+
+static bool fw_available(void)
+{
+	return !access(FW_BIN, X_OK) && !access("/usr/sbin/nft", X_OK);
+}
+
+static bool fw_pending(void)
+{
+	return !access(FW_PROPOSED, F_OK);
+}
+
+static bool fw_enabled(void)
+{
+	char v[8] = "";
+
+	file_value(fw_pending() ? FW_PROPOSED : FW_CONF, "enabled", v, sizeof(v));
+	return !strcmp(v, "1");
+}
+
+/* the switch and its text as the files say */
+static void fw_show(void)
+{
+	bool on = fw_enabled(), wait = fw_pending();
+
+	if (!fw_switch)
+		return;
+	if (on)
+		lv_obj_add_state(fw_switch, LV_STATE_CHECKED);
+	else
+		lv_obj_remove_state(fw_switch, LV_STATE_CHECKED);
+	lv_label_set_text(fw_label, tr(wait ? "Waiting for confirmation" : on ? "On" : "Off"));
+	lv_obj_set_style_text_color(fw_label, lv_color_hex(wait ? C_WARN : on ? C_OK : C_MUTED), 0);
+}
+
+static void fw_close_box(void)
+{
+	if (fw_timer)
+		lv_timer_delete(fw_timer);
+	fw_timer = NULL;
+	if (fw_box)
+		lv_msgbox_close(fw_box);
+	fw_box = NULL;
+}
+
+/* a job of toon-firewall is done: "on" (user set) that failed puts the switch back */
+static void fw_job_done(int status, char *out, void *user)
+{
+	(void)out;
+	if (fw_switch)
+		lv_obj_remove_state(fw_switch, LV_STATE_DISABLED);
+	fw_show();
+	if (user && status) {
+		if (fw_label) {
+			lv_label_set_text(fw_label, tr("Could not switch on"));
+			lv_obj_set_style_text_color(fw_label, lv_color_hex(C_BAD), 0);
+		}
+		return;
+	}
+	if (user && fw_pending() && !fw_box) {
+		fw_ask();
+	}
+}
+
+static void fw_answer(lv_event_t *ev)
+{
+	char *const keep[] = { FW_BIN, "confirm", NULL };
+	char *const undo[] = { FW_BIN, "revert", "undo", NULL };
+	bool yes = lv_event_get_user_data(ev) != NULL;
+
+	fw_close_box();
+	if (job_run(yes ? keep : undo, fw_job_done, NULL) < 0)
+		fw_show();
+}
+
+/* while the box is up: gone when the change was settled somewhere else, or went back by itself */
+static void fw_tick(lv_timer_t *t)
+{
+	(void)t;
+	if (fw_pending())
+		return;
+	fw_close_box();
+	fw_show();
+}
+
+static void fw_ask(void)
+{
+	lv_obj_t *b;
+
+	if (fw_box || !fw_pending())
+		return;
+	fw_box = lv_msgbox_create(NULL);
+	lv_obj_set_width(fw_box, S(560));
+	lv_obj_set_style_text_font(lv_msgbox_add_title(fw_box, tr("Firewall")), f_head, 0);
+	lv_obj_set_style_text_font(lv_msgbox_add_text(fw_box, tr("A change to the firewall is in force, but not kept yet. "
+		"It goes back after two minutes, or when the Toon restarts, unless you keep it.")), f_body, 0);
+	b = lv_msgbox_add_footer_button(fw_box, tr("Undo"));
+	lv_obj_set_size(b, S(180), S(52));
+	lv_obj_set_style_text_font(b, f_body, 0);
+	lv_obj_add_event_cb(b, fw_answer, LV_EVENT_CLICKED, NULL);
+	b = lv_msgbox_add_footer_button(fw_box, tr("Keep"));
+	lv_obj_set_size(b, S(180), S(52));
+	lv_obj_set_style_text_font(b, f_body, 0);
+	lv_obj_set_style_bg_color(b, lv_color_hex(C_ACCENT), 0);
+	lv_obj_add_event_cb(b, fw_answer, LV_EVENT_CLICKED, (void *)1);
+	lv_obj_set_style_min_height(lv_msgbox_get_footer(fw_box), S(76), 0);
+	fw_timer = lv_timer_create(fw_tick, 1000, NULL);
+}
+
+static void fw_toggled(lv_event_t *ev)
+{
+	bool on = lv_obj_has_state(lv_event_get_target(ev), LV_STATE_CHECKED);
+	char *const turn_on[] = { FW_BIN, "on", NULL };
+	char *const turn_off[] = { FW_BIN, "off", NULL };
+
+	lv_obj_add_state(fw_switch, LV_STATE_DISABLED);
+	lv_label_set_text(fw_label, tr("Please wait..."));
+	lv_obj_set_style_text_color(fw_label, lv_color_hex(C_MUTED), 0);
+	if (job_run(on ? turn_on : turn_off, fw_job_done, on ? (void *)1 : NULL) < 0) {
+		lv_obj_remove_state(fw_switch, LV_STATE_DISABLED);
+		fw_show();
+	}
+}
+
 static void info_close(lv_event_t *ev)
 {
 	(void)ev;
 	if (info_win)
 		lv_obj_delete(info_win);
 	info_win = NULL;
+	fw_switch = fw_label = NULL;	/* went with the window; a box that asks stays */
 }
 
 /* percent-encode what goes in the user:password part of a URL */
@@ -363,6 +502,23 @@ void info_open(void)
 	info_line(info_win, S(330), "Home Assistant", status_text(ha_status(), st1, sizeof(st1)));
 	info_line(info_win, S(366), "MQTT", status_text(mqtt_status(), st2, sizeof(st2)));
 	info_line(info_win, S(402), tr("Name"), host);
+	if (fw_available()) {
+		l = lv_label_create(info_win);
+		lv_obj_set_style_text_font(l, f_body, 0);
+		lv_obj_set_style_text_color(l, lv_color_hex(C_MUTED), 0);
+		lv_label_set_text(l, tr("Firewall"));
+		lv_obj_set_pos(l, S(40), S(438));
+		fw_switch = lv_switch_create(info_win);
+		lv_obj_set_size(fw_switch, S(76), S(38));
+		lv_obj_set_pos(fw_switch, S(300), S(432));
+		lv_obj_set_style_bg_color(fw_switch, lv_color_hex(C_OK), LV_PART_INDICATOR | LV_STATE_CHECKED);
+		lv_obj_add_event_cb(fw_switch, fw_toggled, LV_EVENT_VALUE_CHANGED, NULL);
+		fw_label = lv_label_create(info_win);
+		lv_obj_set_style_text_font(fw_label, f_body, 0);
+		lv_obj_set_pos(fw_label, S(300) + S(96), S(438));
+		fw_show();
+		fw_ask();	/* a change that waits, wherever it was made */
+	}
 
 	/* scan to open the web interface already logged in: the address, not
 	   the .local name, which not every phone can look up */
@@ -403,7 +559,7 @@ void info_open(void)
 		lv_obj_set_width(l, SCREEN_W - S(260));
 		lv_label_set_text_fmt(l, tr("The browser warns once that it does not know this ReToon's "
 				      "certificate. Its SHA-256 fingerprint: %s"), fp);
-		lv_obj_set_pos(l, S(40), S(440));
+		lv_obj_set_pos(l, S(40), fw_switch ? S(482) : S(440));
 	}
 
 	b = lv_button_create(info_win);
