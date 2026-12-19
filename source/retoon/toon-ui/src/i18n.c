@@ -206,6 +206,17 @@ static const char *const nl[][2] = {
 	{ "Tap Keep to use the new calibration. Without a tap the old one returns in %d s.",
 	  "Tik op Bewaren om de nieuwe kalibratie te gebruiken. Zonder tik komt de oude over %d s terug." },
 	{ "Keep", "Bewaren" },
+	/* the firewall switch on the info screen */
+	{ "Firewall", "Firewall" },
+	{ "On", "Aan" },
+	{ "Undo", "Ongedaan maken" },
+	{ "Waiting for confirmation", "Wacht op bevestiging" },
+	{ "Please wait...", "Even geduld..." },
+	{ "Could not switch on", "Kon niet aanzetten" },
+	{ "A change to the firewall is in force, but not kept yet. "
+	  "It goes back after two minutes, or when the Toon restarts, unless you keep it.",
+	  "Een wijziging van de firewall is actief, maar nog niet bewaard. "
+	  "Na twee minuten, of als de Toon herstart, gaat ze terug, tenzij je haar bewaart." },
 	{ "Again", "Opnieuw" },
 	/* WiFi */
 	{ "Connected to %s  ·  %d dBm  ·  %s", "Verbonden met %s  ·  %d dBm  ·  %s" },
