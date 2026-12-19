@@ -542,12 +542,16 @@ static void settings(void)
 	js("dim_after", v(ui, "dim_after"), 0);
 	js("dim_level", v(ui, "dim_level"), 0);
 	js("dim_grey", v(ui, "dim_grey"), 0);
+	js("dim_touch", v(ui, "dim_touch"), 0);
 	js("sleep_off", v(ui, "sleep_off"), 0);
 	js("off_from", v(ui, "off_from"), 0);
 	js("off_to", v(ui, "off_to"), 0);
 	js("home_auto", v(ui, "home_auto"), 0);
 	js("home_after", v(ui, "home_after"), 0);
 	js("nav_icons_only", v(ui, "nav_icons_only"), 0);
+	js("nav_mqtt", v(ui, "nav_mqtt"), 0);
+	js("nav_ha", v(ui, "nav_ha"), 0);
+	js("nav_clock", v(ui, "nav_clock"), 0);
 	js("theme_mode", v(ui, "theme_mode"), 0);
 	js("theme_day_from", v(ui, "theme_day_from"), 0);
 	js("theme_night_from", v(ui, "theme_night_from"), 0);

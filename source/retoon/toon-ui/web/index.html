@@ -106,6 +106,8 @@
       <label>Dim after (seconds, 0 = never) <input name="dim_after" inputmode="numeric" placeholder="0"></label>
       <label>Dimmed brightness (%) <input name="dim_level" inputmode="numeric" placeholder="10"></label>
       <label class="check"><input type="checkbox" name="dim_grey">Grey instead of colour while dimmed</label>
+      <label class="check"><input type="checkbox" name="dim_touch">Buttons work at once on the dimmed screen</label>
+      <p class="hint">Without this, the first touch only wakes the screen. It always does when the screen is off, or shows its own page while dimmed.</p>
       <button class="primary" type="submit">Save</button>
     </form>
     <form id="f-off" class="card">
@@ -158,6 +160,11 @@
       <label>Go back after (seconds) <input name="home_after" inputmode="numeric" placeholder="10"></label>
       <label class="check"><input type="checkbox" name="page_anim">Slide the pages when swiping</label>
       <label class="check"><input type="checkbox" name="nav_icons_only">Show only icons in the navigation bar</label>
+      <h2>In the navigation bar</h2>
+      <label class="check"><input type="checkbox" name="nav_ha">Home Assistant</label>
+      <label class="check"><input type="checkbox" name="nav_mqtt">MQTT</label>
+      <label class="check"><input type="checkbox" name="nav_clock">Clock</label>
+      <p class="hint">Hold the WiFi icon to see the address and login of the web interface.</p>
       <button class="primary" type="submit">Save</button>
     </form>
     <div class="card">
