@@ -2754,6 +2754,7 @@ const rangesOf = text => (text || '').split(/[,;\s]+/).filter(Boolean);
 
 const fw = $('#f-fw');
 let fwData = null, fwEdited = false, fwSecs = 0;
+const fwHost = v => String(v || '').replace(/^(\d+\.\d+\.\d+\.\d+):\d+$/, '$1');	/* "ip:port" -> ip */
 const fwLocal = s => [...rangesOf(s.local4), ...rangesOf(s.local6).filter(r => !/^fe80:/i.test(r))].join(', ');
 
 function fwWarn() {	/* your own address is in neither the list nor the local network */
@@ -2770,7 +2771,7 @@ function fwFollow() {	/* a followed address cannot be typed over */
     const on = fw[`${k}_follow`].checked, box = fw[k];
     box.readOnly = on;
     box.placeholder = on ? 'Home Assistant is not connected yet: the local network is used' : '';
-    if (on) box.value = (fwData && fwData.ha_addr) || '';
+    if (on) box.value = fwHost(fwData && fwData.ha_addr);
   }
 }
 function fwPending() {
@@ -2795,14 +2796,16 @@ async function loadFirewall() {
   if (!fwEdited) {	/* what you are typing stays */
     const def = fwLocal(s), fresh = s.configured !== '1';
     fw.enabled.checked = on;
-    fw.web.value = s.web || def; fw.web.dataset.def = def;
-    fw.ssh.value = s.ssh || def; fw.ssh.dataset.def = def;
+    fw.web.value = s.web || '';
+    fw.ssh.value = s.ssh || '';
     fw.ha_follow.checked = fresh || s.ha_follow === '1';
     fw.otbr_follow.checked = fresh || s.otbr_follow === '1';
-    fw.ha.value = s.ha || s.ha_addr || def;
-    fw.otbr.value = s.otbr || s.ha_addr || def;
+    fw.ha.value = s.ha || fwHost(s.ha_addr) || def;
+    fw.otbr.value = s.otbr || fwHost(s.ha_addr) || def;
     fwFollow();
   } else if (fw.ha_follow.checked || fw.otbr_follow.checked) fwFollow();
+  for (const k of ['web', 'ssh'])
+    $(`#fw-def-${k}`).textContent = T`Always allowed: the local network (${fwLocal(s) || 'not found'}).`;
   fwWarn();
   const names = [['Z-Wave (port 6639)', s.svc_zwave], ['ESPHome (port 6053)', s.svc_esphome], ['MQTT (port 1883)', s.svc_mqtt]];
   $('#fw-services').replaceChildren(...names.map(([n, v]) => el('tr', {}, el('td', { textContent: n }),
@@ -2816,10 +2819,7 @@ fw.onsubmit = async ev => {
     if (!fw.enabled.checked) {
       await api('firewall', lines({ enabled: 0 }));
     } else {
-      const val = k => {	/* the local network that was shown is not a setting */
-        const v = rangesOf(fw[k].value).join(', ');
-        return k !== 'web' && k !== 'ssh' ? v : v === rangesOf(fw[k].dataset.def).join(', ') ? '' : v;
-      };
+      const val = k => rangesOf(fw[k].value).join(', ');
       const body = { enabled: 1, web: val('web'), ssh: val('ssh'), ha_follow: fw.ha_follow.checked ? 1 : 0,
         otbr_follow: fw.otbr_follow.checked ? 1 : 0 };
       if (!fw.ha_follow.checked) body.ha = val('ha');
