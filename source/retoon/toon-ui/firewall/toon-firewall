@@ -341,6 +341,9 @@ case "$1" in
 	propose "$RUN/firewall.on"; r=$?; rm -f "$RUN/firewall.on"; exit $r
 	;;
   status)
+	# the address lookups run ip and toon-bus, and gen asks for them once per
+	# source list: look them up once and hand them on through the overrides
+	TOON_FW_LOCAL4=$(local4); TOON_FW_LOCAL6=$(local6); TOON_FW_HA_ADDR=$(ha_resolved)
 	f=$(active)
 	echo "enabled=$([ "$(val "$f" enabled)" = 1 ] && echo 1 || echo 0)"
 	echo "configured=$([ -f "$CONF" ] && echo 1 || echo 0)"
@@ -354,9 +357,9 @@ case "$1" in
 	[ -f "$NOTICE" ] && echo "reverted=$(val "$NOTICE" reason)"
 	# the settings in force, and what they are made from
 	for k in web ssh ha ha_follow otbr otbr_follow; do echo "$k=$(val "$f" $k)"; done
-	echo "local4=$(local4)"
-	echo "local6=$(local6)"
-	echo "ha_addr=$(ha_resolved)"
+	echo "local4=$TOON_FW_LOCAL4"
+	echo "local6=$TOON_FW_LOCAL6"
+	echo "ha_addr=$TOON_FW_HA_ADDR"
 	# who may use each service that listens on the network, from the rules
 	r=$(gen "$f" 2>/dev/null)
 	for svc in zwave:6639 esphome:6053 mqtt:1883 otbr:8081; do
