@@ -95,10 +95,15 @@ local4() {
 }
 local6() {
 	if [ -n "${TOON_FW_LOCAL6+x}" ]; then echo "$TOON_FW_LOCAL6"; return; fi
+	# fe80::/10 (IPv6 link-local) is always local: every interface has such an
+	# address, also before it has a global one or a route, and it is what
+	# neighbours, routers and DHCPv6 use on the link. The kernel route of each
+	# interface (fe80::/64 and the global and ULA prefixes) is added next, but
+	# anything inside fe80::/10 is left out, as the /10 already covers it.
 	{ echo fe80::/10
 	  for i in wlan0 eth0; do
 		ip -6 route show dev $i proto kernel 2>/dev/null | sed -n 's/^\([0-9a-f:]*\/[0-9]*\) .*/\1/p'
-	  done; } | sort -u | tr '\n' ',' | sed 's/,$//; s/,/, /g'
+	  done | grep -Ev '^fe[89ab][0-9a-f]:'; } | sort -u | tr '\n' ',' | sed 's/,$//; s/,/, /g'
 }
 
 # the address Home Assistant has, as toon-ui resolved it
