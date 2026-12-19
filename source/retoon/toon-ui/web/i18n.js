@@ -451,6 +451,7 @@ const NL = {
   'SSH (port 22)': 'SSH (poort 22)',
   'Also allowed': 'Ook toegestaan',
   'Always allowed: the local network ({0}).': 'Altijd toegestaan: het lokale netwerk ({0}).',
+  'e.g. 192.168.50.0/24, 2001:db8::/64': 'bijv. 192.168.50.0/24, 2001:db8::/64',
   'SSH access': 'SSH-toegang', 'Web interface': 'Webinterface',
   'Address of Home Assistant': 'Adres van Home Assistant',
   'Follow the address of Home Assistant': 'Het adres van Home Assistant volgen',
