@@ -583,7 +583,7 @@
 <section id="tab-security" hidden>
   <div class="cards masonry" data-min="270">
     <div class="card" data-col="1">
-      <h2>Security</h2>
+      <h2>Web interface</h2>
       <form id="f-pw">
         <h3>Login for this web interface</h3>
         <label>User name <input value="admin" disabled></label>
@@ -591,14 +591,6 @@
         <label>New password again <input name="password2" type="password" autocomplete="new-password" required></label>
         <button class="primary" type="submit">Change password</button>
         <p class="hint" data-help-for="pw-web">The password is also shown on the ReToon itself (tap the Home Assistant icon).</p>
-      </form>
-      <form id="f-rootpw" class="sub">
-        <h3>Password for SSH (user root)</h3>
-        <p class="hint" id="rootpw-state"></p>
-        <label>New password <input name="password" type="password" autocomplete="new-password" required></label>
-        <button class="primary" type="submit">Change password</button>
-        <p class="hint">It cannot be read back: if you lose it, the only way to get in again is "Back to factory defaults"
-        on the System page.</p>
       </form>
       <form id="f-web" class="sub">
         <h3>Encryption</h3>
@@ -609,6 +601,18 @@
           warns once.</p>
           <p class="hint" id="web-fp" style="word-break:break-all" translate="no"></p>
         </details>
+      </form>
+    </div>
+
+    <div class="card" data-col="1">
+      <h2>SSH access</h2>
+      <form id="f-rootpw">
+        <h3>Password for SSH (user root)</h3>
+        <p class="hint" id="rootpw-state"></p>
+        <label>New password <input name="password" type="password" autocomplete="new-password" required></label>
+        <button class="primary" type="submit">Change password</button>
+        <p class="hint">It cannot be read back: if you lose it, the only way to get in again is "Back to factory defaults"
+        on the System page.</p>
       </form>
     </div>
 
@@ -631,10 +635,12 @@
       <p class="hint">Off, the ReToon accepts connections from anywhere, as before. On, it only accepts what is
       set below. Separate several ranges with commas, for example 10.0.0.0/20, 192.168.178.0/24.</p>
       <h3>Web interface (ports 80 and 443)</h3>
-      <label>Also allowed <input name="web" autocomplete="off" spellcheck="false"></label>
+      <p class="hint" id="fw-def-web"></p>
+      <label>Also allowed <input name="web" autocomplete="off" spellcheck="false" placeholder="192.168.50.0/24, 2001:db8::/64"></label>
       <p class="hint warn" id="fw-warn-web" hidden></p>
       <h3>SSH (port 22)</h3>
-      <label>Also allowed <input name="ssh" autocomplete="off" spellcheck="false"></label>
+      <p class="hint" id="fw-def-ssh"></p>
+      <label>Also allowed <input name="ssh" autocomplete="off" spellcheck="false" placeholder="192.168.50.0/24, 2001:db8::/64"></label>
       <p class="hint warn" id="fw-warn-ssh" hidden></p>
       <h3>Home Assistant</h3>
       <label>Address of Home Assistant <input name="ha" autocomplete="off" spellcheck="false"></label>
@@ -709,12 +715,12 @@
       </details>
     </form>
 
-    <div class="card" data-col="4">
+    <div class="card" data-col="3">
       <h2>Details</h2>
       <table id="status"></table>
     </div>
 
-    <div class="card" data-col="4">
+    <div class="card" data-col="3">
       <h2>Update and restart</h2>
       <p class="hint" id="update-text"></p>
       <pre id="update-notes" translate="no" hidden></pre>

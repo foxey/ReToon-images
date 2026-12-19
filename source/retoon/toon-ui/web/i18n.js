@@ -450,6 +450,8 @@ const NL = {
   'Web interface (ports 80 and 443)': 'Webinterface (poort 80 en 443)',
   'SSH (port 22)': 'SSH (poort 22)',
   'Also allowed': 'Ook toegestaan',
+  'Always allowed: the local network ({0}).': 'Altijd toegestaan: het lokale netwerk ({0}).',
+  'SSH access': 'SSH-toegang', 'Web interface': 'Webinterface',
   'Address of Home Assistant': 'Adres van Home Assistant',
   'Follow the address of Home Assistant': 'Het adres van Home Assistant volgen',
   'Used for Z-Wave, ESPHome and the MQTT listener when they have no address of their own.': 'Wordt gebruikt voor Z-Wave, ESPHome en de MQTT-luisteraar als ze geen eigen adres hebben.',

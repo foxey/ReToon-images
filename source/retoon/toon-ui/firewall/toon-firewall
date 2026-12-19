@@ -103,8 +103,9 @@ local6() {
 
 # the address Home Assistant has, as toon-ui resolved it
 ha_resolved() {
-	if [ -n "${TOON_FW_HA_ADDR+x}" ]; then echo "$TOON_FW_HA_ADDR"; return; fi
-	toon-bus get ui ha_addr 2>/dev/null | tr -d '"'
+	# toon-ui reports "ip:port"; only the address is a firewall source
+	if [ -n "${TOON_FW_HA_ADDR+x}" ]; then echo "$TOON_FW_HA_ADDR" | sed 's/:[0-9]*$//'; return; fi
+	toon-bus get ui ha_addr 2>/dev/null | tr -d '"' | sed 's/:[0-9]*$//'
 }
 
 # src_list F KEY DEFAULT: the sources for KEY of settings file F

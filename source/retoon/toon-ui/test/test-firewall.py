@@ -66,6 +66,10 @@ with tempfile.TemporaryDirectory() as d:
     rules = fw(env, 'rules').stdout
     assert 'ip saddr 192.168.178.10 tcp dport { 6639 } accept' in rules
     assert 'ip saddr 192.168.178.10 tcp dport { 8081 } accept' in rules
+    # toon-ui reports "ip:port": only the address is a source (a port made nft refuse the rules)
+    withport = dict(env, TOON_FW_HA_ADDR='192.168.178.10:443')
+    rules = fw(withport, 'rules').stdout
+    assert 'ip saddr 192.168.178.10 tcp dport { 8081 } accept' in rules and ':443 ' not in rules
     (cfg / 'zwave.conf').write_text('mode=remote\nallow=192.168.178.55\n')   # the service's own address wins
     assert 'ip saddr 192.168.178.55 tcp dport { 6639 } accept' in fw(env, 'rules').stdout
     nores = dict(env, TOON_FW_HA_ADDR='')    # nothing resolved: the local network, not everyone
