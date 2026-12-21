@@ -30,9 +30,11 @@
 #                                      the services below
 #   ha_follow=1                        take ha= from the address toon-ui resolved
 #   otbr=...  otbr_follow=1            who may use the Thread REST API (8081)
+#   zigbee=...  zigbee_follow=1        who may use the Zigbee radio (6638, while the
+#                                      radio is in Zigbee mode, the default)
 # The local network (this Toon's address and netmask, found when the rules are
-# made) always may use the web interface and SSH. An empty ha= or otbr= means
-# the local network too.
+# made) always may use the web interface and SSH. An empty ha=, otbr= or zigbee=
+# means the local network too.
 DIR=${TOON_FW_DIR:-/mnt/data/toon-os/config}
 RUN=${TOON_FW_RUN:-/run/toon}
 NFT=${TOON_FW_NFT:-/usr/sbin/nft}
@@ -42,6 +44,7 @@ PROP=$DIR/firewall.proposed	# a change that is not confirmed yet (on p4: it outl
 NOTICE=$DIR/firewall.notice	# why the last change went back, until it was seen
 LOADED=$RUN/firewall.nft	# the rules in force
 STATUS=$RUN/firewall.status	# the last answer of status, for a few seconds (the web page asks every 3 s)
+TRIAL=$RUN/firewall.trial	# present while the rules only log what they would drop (trial)
 TIMER=$RUN/firewall.timer	# "id deadline" while a change waits for its confirmation
 TABLE="inet toon_input"
 # when the local network cannot be found (no address yet): the private ranges
@@ -116,13 +119,13 @@ ha_resolved() {
 
 # src_list F KEY DEFAULT: the sources for KEY of settings file F
 #   KEY=web|ssh: its list (gen adds the local network to it)
-#   KEY=ha|otbr: its list, or (KEY_follow=1) Home Assistant's resolved address,
+#   KEY=ha|otbr|zigbee: its list, or (KEY_follow=1) Home Assistant's resolved address,
 #                else the local network
 # Sets S4 and S6. Status 1 for a bad list.
 src_list() {
 	f=$1; key=$2; v=$(val "$f" "$key")
 	case $key in
-	ha|otbr)
+	ha|otbr|zigbee)
 		if [ "$(val "$f" ${key}_follow)" = 1 ]; then v=$(ha_resolved); fi ;;
 	esac
 	if [ -n "$v" ]; then
@@ -170,12 +173,15 @@ gen() {
 	K4=$L4${S4:+, $S4}; K6=$L6${S6:+, $S6}
 	src_list "$f" ha || { echo "bad Home Assistant list" >&2; return 1; }; H4=$S4
 	src_list "$f" otbr || { echo "bad Thread list" >&2; return 1; }; O4=$S4
+	src_list "$f" zigbee || { echo "bad Zigbee list" >&2; return 1; }; Z4=$S4
+	mode=$(val $DIR/radio.conf mode)	# empty is Zigbee, as in S60gp711-rcpd
+	POLICY=drop; [ -z "$TRIAL_RULES" ] || POLICY=accept
 	cat <<EOT
 table $TABLE
 delete table $TABLE
 table $TABLE {
 	chain input {
-		type filter hook input priority filter; policy drop;
+		type filter hook input priority filter; policy $POLICY;
 		iif lo accept
 		ct state established,related accept
 		ct state invalid drop
@@ -184,6 +190,12 @@ table $TABLE {
 		udp sport 67 udp dport 68 accept
 		ip6 saddr fe80::/10 udp sport 547 udp dport 546 accept
 EOT
+	if [ "$mode" = thread ]; then
+		# the Thread network: devices register their services with the SRP
+		# server of the border router and ask its DNS (UDP, some DNS over TCP)
+		echo '		iifname "wpan0" meta l4proto udp counter accept'
+		echo '		iifname "wpan0" tcp dport 53 counter accept'
+	fi
 	rule udp 5353 "$L4" "$L6"
 	rule tcp "80, 443" "$W4" "$W6"
 	rule tcp 22 "$K4" "$K6"
@@ -197,7 +209,10 @@ EOT
 		if [ -n "$z" ] && check_list "$z"; then rule tcp 6053 "$A4" ""; else rule tcp 6053 "$H4" ""; fi
 	}
 	[ "$(val $DIR/broker.conf lan)" = 1 ] && rule tcp 1883 "$H4" ""
-	[ "$(val $DIR/radio.conf mode)" = thread ] && rule tcp 8081 "$O4" ""
+	[ "$mode" = thread ] && rule tcp 8081 "$O4" ""
+	case "$mode" in thread|off) ;; *) rule tcp 6638 "$Z4" "" ;; esac	# the Zigbee radio (zigbee2mqtt)
+	# a trial only logs what the rules would drop (the log is the kernel's: dmesg)
+	[ -z "$TRIAL_RULES" ] || echo '		counter limit rate 10/second log prefix "toon-fw would drop: "'
 	cat <<EOT
 	}
 }
@@ -208,6 +223,7 @@ EOT
 # one step: the old ones stay when the new ones do not load); off for enabled=0
 load_conf() {
 	mkdir -p "$RUN"
+	rm -f "$TRIAL"	# real rules end a trial
 	if [ "$(val "$1" enabled)" != 1 ]; then
 		$NFT delete table $TABLE 2>/dev/null
 		rm -f "$LOADED"; return 0
@@ -242,7 +258,7 @@ timer_start() {
 validate() {	# settings file
 	[ -f "$1" ] || { echo "no settings" >&2; return 1; }
 	case $(val "$1" enabled) in 0|1|'') ;; *) echo "enabled has to be 0 or 1" >&2; return 1 ;; esac
-	for k in web ssh ha otbr; do
+	for k in web ssh ha otbr zigbee; do
 		v=$(val "$1" $k)
 		[ -z "$v" ] || check_list "$v" || { echo "bad address in $k: $BAD" >&2; return 1; }
 	done
@@ -306,6 +322,7 @@ status_text() {
 	f=$(active)
 	echo "enabled=$([ "$(val "$f" enabled)" = 1 ] && echo 1 || echo 0)"
 	echo "configured=$([ -f "$CONF" ] && echo 1 || echo 0)"
+	echo "trial=$([ -f "$TRIAL" ] && echo 1 || echo 0)"
 	echo "loaded=$($NFT list table $TABLE >/dev/null 2>&1 && echo 1 || echo 0)"
 	if [ -f "$PROP" ]; then
 		echo "pending=1"
@@ -315,13 +332,13 @@ status_text() {
 	fi
 	[ -f "$NOTICE" ] && echo "reverted=$(val "$NOTICE" reason)"
 	# the settings in force, and what they are made from
-	for k in web ssh ha ha_follow otbr otbr_follow; do echo "$k=$(val "$f" $k)"; done
+	for k in web ssh ha ha_follow otbr otbr_follow zigbee zigbee_follow; do echo "$k=$(val "$f" $k)"; done
 	echo "local4=$TOON_FW_LOCAL4"
 	echo "local6=$TOON_FW_LOCAL6"
 	echo "ha_addr=$TOON_FW_HA_ADDR"
 	# who may use each service that listens on the network, from the rules
 	r=$(gen "$f" 2>/dev/null)
-	for svc in zwave:6639 esphome:6053 mqtt:1883 otbr:8081; do
+	for svc in zwave:6639 esphome:6053 mqtt:1883 otbr:8081 zigbee:6638; do
 		echo "svc_${svc%%:*}=$(echo "$r" | sed -n "s/^[[:space:]]*ip saddr \(.*\) tcp dport { ${svc##*:} } accept/\1/p" | tr '\n' ',' | sed 's/,$//; s/,/, /g')"
 	done
 }
@@ -335,15 +352,16 @@ case "$1" in
 	if [ -f "$PROP" ]; then	# the Toon restarted while a change waited for its confirmation
 		rw; rm -f "$PROP"; echo "reason=reboot" > "$NOTICE"; ro
 	fi
-	rm -f "$TIMER"
+	rm -f "$TIMER" "$TRIAL"
 	load_conf "$CONF"
 	[ -f "$NOTICE" ] && { notice </dev/null >/dev/null 2>&1 & }
 	;;
   stop)
 	$NFT delete table $TABLE 2>/dev/null
-	rm -f "$LOADED" "$TIMER"
+	rm -f "$LOADED" "$TIMER" "$TRIAL"
 	;;
   check)
+	[ -f "$TRIAL" ] && exit 0	# a trial is ended by "trial stop" or a restart
 	f=$(active)
 	if [ "$(val "$f" enabled)" = 1 ]; then
 		gen "$f" > "$LOADED.chk" 2>/dev/null && ! cmp -s "$LOADED.chk" "$LOADED" && load_conf "$f"
@@ -383,8 +401,27 @@ case "$1" in
 	echo "$out"
 	[ -f "$PROP" ] || { echo "$out" > "$STATUS.$$" && mv "$STATUS.$$" "$STATUS"; } 2>/dev/null
 	;;
+  trial)
+	# "trial": the rules of the settings (the ones in use, or when the firewall is off
+	# the defaults: every address follows Home Assistant) in force, but they accept
+	# everything and log what they would have dropped. Nothing is saved: a restart
+	# ends it, and "trial stop" puts the real rules back.
+	if [ "$2" = stop ]; then
+		rm -f "$TRIAL"; load_conf "$(active)"; exit $?
+	fi
+	f=$(active)
+	if [ "$(val "$f" enabled)" != 1 ]; then
+		f=$RUN/firewall.trial.conf
+		printf 'enabled=1\nha_follow=1\notbr_follow=1\nzigbee_follow=1\n' > "$f"
+	fi
+	TRIAL_RULES=1; gen "$f" > "$LOADED.trial"; r=$?; TRIAL_RULES=
+	[ $r = 0 ] || { rm -f "$LOADED.trial"; exit 1; }
+	$NFT -f "$LOADED.trial" || { rm -f "$LOADED.trial"; exit 1; }
+	mv "$LOADED.trial" "$LOADED"; : > "$TRIAL"
+	exit 0
+	;;
   notice) notice ;;
   ack) ack ;;
-  *) echo "usage: toon-firewall start|stop|check|rules|propose|confirm|revert|off|on|status|ack" >&2; exit 1 ;;
+  *) echo "usage: toon-firewall start|stop|check|rules|propose|confirm|revert|off|on|trial [stop]|status|ack" >&2; exit 1 ;;
 esac
 exit 0

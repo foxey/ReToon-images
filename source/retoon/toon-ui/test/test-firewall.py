@@ -139,12 +139,56 @@ with tempfile.TemporaryDirectory() as d:
     os.remove(conf); assert status(env)['enabled'] == '0'
     fw(env, 'start'); assert not (folder / 'run/firewall.nft').exists()
 
+    # the Zigbee radio (TCP 6638) is on by default: its own sources, Home Assistant, or the local network
+    for f in ('radio.conf', 'zwave.conf'):
+        if (cfg / f).exists(): os.remove(cfg / f)
+    conf.write_text('enabled=1\nzigbee=192.168.178.77\n')
+    rules = fw(env, 'rules').stdout
+    assert 'ip saddr 192.168.178.77 tcp dport { 6638 } accept' in rules and 'wpan0' not in rules
+    conf.write_text('enabled=1\nzigbee_follow=1\n')
+    assert 'ip saddr 192.168.178.10 tcp dport { 6638 } accept' in fw(env, 'rules').stdout
+    assert status(env)['svc_zigbee'] == '192.168.178.10'
+    conf.write_text('enabled=1\n')
+    assert 'ip saddr 192.168.178.0/24 tcp dport { 6638 } accept' in fw(env, 'rules').stdout
+    conf.write_text('enabled=1\nzigbee=300.1.1.1\n')
+    assert fw(env, 'rules').returncode == 1 and fw(env, 'propose', str(conf)).returncode == 1
+    conf.write_text('enabled=1\n')
+    (cfg / 'radio.conf').write_text('mode=zigbee\n')
+    assert '6638' in fw(env, 'rules').stdout
+    # Thread mode: no Zigbee port; the Thread network may reach the SRP server and DNS
+    (cfg / 'radio.conf').write_text('mode=thread\n')
+    rules = fw(env, 'rules').stdout
+    assert '6638' not in rules and 'iifname "wpan0" meta l4proto udp counter accept' in rules
+    assert 'iifname "wpan0" tcp dport 53 counter accept' in rules and 'dport { 8081 } accept' in rules
+    (cfg / 'radio.conf').write_text('mode=off\n')
+    rules = fw(env, 'rules').stdout
+    assert '6638' not in rules and 'wpan0' not in rules and '8081' not in rules
+    os.remove(cfg / 'radio.conf')
+
+    # trial: everything is accepted and what would be dropped is logged; nothing is saved
+    conf.write_text('enabled=0\n')
+    assert fw(env, 'trial').returncode == 0
+    last = (folder / 'run/firewall.nft').read_text()
+    assert 'policy accept' in last and 'log prefix "toon-fw would drop: "' in last and 'policy drop' not in last
+    assert 'ip saddr 192.168.178.10 tcp dport { 6638 } accept' in last      # unconfigured: follows Home Assistant
+    assert status(env)['trial'] == '1' and status(env)['enabled'] == '0' and conf.read_text() == 'enabled=0\n'
+    fw(env, 'check'); assert status(env)['trial'] == '1'                  # the watcher leaves it alone
+    assert fw(env, 'trial', 'stop').returncode == 0
+    assert status(env)['trial'] == '0' and not (folder / 'run/firewall.nft').exists()
+    conf.write_text('enabled=1\nweb=10.5.0.0/16\n')
+    fw(env, 'trial'); last = (folder / 'run/firewall.nft').read_text()
+    assert 'ip saddr 10.5.0.0/16 tcp dport { 80, 443 } accept' in last and 'policy accept' in last   # the settings in use
+    fw(env, 'check'); assert status(env)['trial'] == '1' and 'policy accept' in (folder / 'run/firewall.nft').read_text()
+    fw(env, 'off'); assert status(env)['trial'] == '0'                    # real rules end a trial
+    assert not (folder / 'run/firewall.nft').exists()
+
     # a build without nft (the Toon 1): nothing happens
     r = fw(dict(env, TOON_FW_NFT=str(folder / 'missing')), 'start')
     assert r.returncode == 0 and r.stdout == ''
 
     # status is reused for a few seconds, but any command that changes something drops it
     cached = dict(env, TOON_FW_STATUS_TTL='30')
+    fw(cached, 'ack')                                      # any command drops an earlier answer
     conf.write_text('enabled=1\n')
     assert status(cached)['enabled'] == '1'
     conf.write_text('enabled=0\n')                       # written behind its back: the old answer
