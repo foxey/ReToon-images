@@ -661,6 +661,11 @@
       <h3>Thread REST API (port 8081)</h3>
       <label>Allowed addresses <input name="otbr" autocomplete="off" spellcheck="false"></label>
       <label class="check"><input type="checkbox" name="otbr_follow">Follow the address of Home Assistant</label>
+      <h3>Zigbee radio (port 6638)</h3>
+      <label>Allowed addresses <input name="zigbee" autocomplete="off" spellcheck="false"></label>
+      <label class="check"><input type="checkbox" name="zigbee_follow">Follow the address of Home Assistant</label>
+      <p class="hint">For zigbee2mqtt, while the radio is in Zigbee mode. Only one program can use the radio at a time,
+      so keep it to the machine that runs zigbee2mqtt.</p>
       <button class="primary" type="submit">Apply</button>
       <p class="hint">The local network can always reach the web interface and SSH, whatever you enter, so you cannot
       lock yourself out from home. Also always allowed: this ReToon itself, answers to its own requests, DHCP, ICMP,

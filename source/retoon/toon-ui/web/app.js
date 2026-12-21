@@ -2767,7 +2767,7 @@ function fwWarn() {	/* your own address is in neither the list nor the local net
   }
 }
 function fwFollow() {	/* a followed address cannot be typed over */
-  for (const k of ['ha', 'otbr']) {
+  for (const k of ['ha', 'otbr', 'zigbee']) {
     const on = fw[`${k}_follow`].checked, box = fw[k];
     box.readOnly = on;
     box.placeholder = on ? 'Home Assistant is not connected yet: the local network is used' : '';
@@ -2787,7 +2787,7 @@ async function loadFirewall() {
   const on = s.enabled === '1';
   const st = $('#fw-state');
   st.className = 'state ' + (on ? 'ok' : '');
-  st.replaceChildren(el('b', { textContent: on ? (s.loaded === '1' ? 'The firewall is on' : 'On, but the rules did not load') : 'The firewall is off' }));
+  st.replaceChildren(el('b', { textContent: s.trial === '1' ? 'Trial: nothing is blocked, what the rules would block is logged' : on ? (s.loaded === '1' ? 'The firewall is on' : 'On, but the rules did not load') : 'The firewall is off' }));
   const why = { timeout: 'The change was not confirmed in time, so the earlier settings are back.',
     reboot: 'The ReToon restarted before the change was confirmed, so the earlier settings are back.' };
   $('#fw-reverted').hidden = !s.reverted;
@@ -2800,14 +2800,16 @@ async function loadFirewall() {
     fw.ssh.value = s.ssh || '';
     fw.ha_follow.checked = fresh || s.ha_follow === '1';
     fw.otbr_follow.checked = fresh || s.otbr_follow === '1';
+    fw.zigbee_follow.checked = fresh || s.zigbee_follow === '1';
     fw.ha.value = s.ha || fwHost(s.ha_addr) || def;
     fw.otbr.value = s.otbr || fwHost(s.ha_addr) || def;
+    fw.zigbee.value = s.zigbee || fwHost(s.ha_addr) || def;
     fwFollow();
-  } else if (fw.ha_follow.checked || fw.otbr_follow.checked) fwFollow();
+  } else if (fw.ha_follow.checked || fw.otbr_follow.checked || fw.zigbee_follow.checked) fwFollow();
   for (const k of ['web', 'ssh'])
     $(`#fw-def-${k}`).textContent = T`Always allowed: the local network (${fwLocal(s) || 'not found'}).`;
   fwWarn();
-  const names = [['Z-Wave (port 6639)', s.svc_zwave], ['ESPHome (port 6053)', s.svc_esphome], ['MQTT (port 1883)', s.svc_mqtt]];
+  const names = [['Z-Wave (port 6639)', s.svc_zwave], ['ESPHome (port 6053)', s.svc_esphome], ['MQTT (port 1883)', s.svc_mqtt], ['Zigbee radio (port 6638)', s.svc_zigbee]];
   $('#fw-services').replaceChildren(...names.map(([n, v]) => el('tr', {}, el('td', { textContent: n }),
     el('td', { textContent: v || 'not listening' }))));
 }
@@ -2821,10 +2823,11 @@ fw.onsubmit = async ev => {
     } else {
       const val = k => rangesOf(fw[k].value).join(', ');
       const body = { enabled: 1, web: val('web'), ssh: val('ssh'), ha_follow: fw.ha_follow.checked ? 1 : 0,
-        otbr_follow: fw.otbr_follow.checked ? 1 : 0 };
+        otbr_follow: fw.otbr_follow.checked ? 1 : 0, zigbee_follow: fw.zigbee_follow.checked ? 1 : 0 };
       if (!fw.ha_follow.checked) body.ha = val('ha');
       if (!fw.otbr_follow.checked) body.otbr = val('otbr');
-      for (const k of ['web', 'ssh', 'ha', 'otbr'])
+      if (!fw.zigbee_follow.checked) body.zigbee = val('zigbee');
+      for (const k of ['web', 'ssh', 'ha', 'otbr', 'zigbee'])
         for (const r of rangesOf(body[k])) {
           const [net, len] = r.split('/');
           if (!ipNum(net) || (len !== undefined && !(+len >= 0 && +len <= ipNum(net)[1])))

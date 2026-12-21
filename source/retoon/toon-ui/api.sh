@@ -511,7 +511,9 @@ JSON
 	*) rw; rm -f $DIR/radio.conf; ro ;;
 	esac
 	(/etc/init.d/S62toon-thread stop; /etc/init.d/S60gp711-rcpd restart
-	 /etc/init.d/S62toon-thread start) >/dev/null 2>&1 </dev/null &
+	 /etc/init.d/S62toon-thread start
+	 # the firewall has other rules for each radio mode
+	 [ -x /usr/bin/toon-firewall ] && toon-firewall check) >/dev/null 2>&1 </dev/null &
 	ok
 	;;
 "POST /settings/thread")
@@ -659,7 +661,7 @@ EOT
 	tmp=/tmp/toon-fw.$$
 	body | tr -d '\r' > $tmp.in || fail "Cannot read the settings" "500 Internal Server Error"
 	: > $tmp
-	for key in enabled web ssh ha ha_follow otbr otbr_follow; do
+	for key in enabled web ssh ha ha_follow otbr otbr_follow zigbee zigbee_follow; do
 		line=$(grep -m 1 "^$key=" $tmp.in) && echo "$line" >> $tmp
 	done
 	if grep -q '^enabled=1$' $tmp; then
