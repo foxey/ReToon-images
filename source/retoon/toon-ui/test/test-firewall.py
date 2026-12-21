@@ -52,6 +52,9 @@ with tempfile.TemporaryDirectory() as d:
     assert 'ip6 saddr fd00::/8 tcp dport { 22 } accept' in rules and 'ip6 saddr fe80::/10 tcp dport { 22 } accept' in rules
     assert 'ip saddr 10.0.0.0/20 tcp dport { 80, 443 }' not in rules   # web did not ask for it
 
+    # IGMP queries from the router: unanswered, a switch with IGMP snooping stops sending multicast (mDNS)
+    assert 'ip protocol igmp accept' in fw(env, 'rules').stdout
+
     # the local network cannot be taken away
     conf.write_text('enabled=1\nweb=10.9.0.0/16\n')
     rules = fw(env, 'rules').stdout
