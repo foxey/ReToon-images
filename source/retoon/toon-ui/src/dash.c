@@ -1669,6 +1669,7 @@ static void card_update(void *user)
 		const char *side = ent_str(e, "season");
 		bool sides = side && side[0];
 		uint32_t tint = heating ? 0xff7a2f : cooling ? 0x35c6e8 : off ? 0x4a5262 : C_ACCENT;
+		char word[48];
 
 		if (is_unknown(e->state))
 			snprintf(buf, sizeof(buf), "%s", tr(!strcmp(c->ent, "toon.thermostat") ?
@@ -1679,6 +1680,10 @@ static void card_update(void *user)
 			snprintf(buf, sizeof(buf), "%s", tr("Off"));
 		else if (cooling)
 			snprintf(buf, sizeof(buf), "%s", tr("Cooling"));
+		else if (!a && !is_unknown(e->state))
+			/* a device that does not say what it does (many air
+			   conditioners): its mode, as Home Assistant's card */
+			snprintf(buf, sizeof(buf), "%s", state_word(s, word, sizeof(word)));
 		else
 			snprintf(buf, sizeof(buf), "%s", tr("Idle"));
 		/* the classic style has no corner for it: no boiler module (or

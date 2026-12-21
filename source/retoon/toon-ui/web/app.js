@@ -1409,6 +1409,8 @@ async function drawMeters(s) {
         el('span', { textContent: T`Use the meter adapter at node ${n}` })),
         lines.length ? el('p', { className: 'hint', textContent: lines.join('\n'), style: 'white-space:pre-line' }) : '');
     }));
+  if (on.length)
+    box.append(el('p', { className: 'hint', textContent: 'An adapter only sends values that change. After a start, the other tariff and the export appear as soon as they change, which can take a few days.' }));
 }
 $('#f-zwave').onsubmit = async ev => {
   ev.preventDefault();

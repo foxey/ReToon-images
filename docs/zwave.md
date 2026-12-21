@@ -55,7 +55,11 @@ out on tariff 2, 5 and 6 on tariff 1. Each reading says whether it is
 electricity in or out, so ReToon gives both kinds the same names. The Engie version of the adapter (EN00, part number
 2000-0000-15-00) has a ninth endpoint, water, for a water meter on the
 gas/heat port; its readings are `water` (m³) and `water_flow` (m³/h). The
-adapter sends a reading every 10 seconds, but only of what changed. With
+adapter sends a reading every 10 seconds, but only of what changed. After
+ReToon starts, a value that stands still is therefore missing until it
+changes: the other tariff until it becomes active (over a weekend that can
+take a few days), the export until power goes to the grid. No usage is lost
+in the meantime. With
 Z-Wave JS connected nothing changes for it: ReToon only listens. Without a
 client, ReToon answers the radio's frames itself so the readings still come.
 Untick the adapter once Z-Wave JS shows the readings itself, or Home Assistant

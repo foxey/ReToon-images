@@ -47,6 +47,12 @@ write_conf() {	# https: 1 or 0
 	auth.backend = "plain"
 	auth.backend.plain.userfile = "$USERS"
 	auth.require = ( "/" => ( "method" => "basic", "realm" => "ReToon", "require" => "valid-user" ) )
+	# the icons are public: a browser fetches them without the login
+	\$HTTP["url"] == "/favicon.ico"          { auth.require = ( ) }
+	\$HTTP["url"] == "/favicon.svg"          { auth.require = ( ) }
+	\$HTTP["url"] == "/favicon-32.png"       { auth.require = ( ) }
+	\$HTTP["url"] == "/icon-192.png"         { auth.require = ( ) }
+	\$HTTP["url"] == "/apple-touch-icon.png" { auth.require = ( ) }
 	\$HTTP["url"] =^ "/cgi-bin/" { cgi.assign = ( "" => "" ) }
 	EOF
 	if [ -n "$WSMOD" ]; then

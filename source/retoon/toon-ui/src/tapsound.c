@@ -83,6 +83,26 @@ static void add_tone(float hz, int ms, float vol)
 	nsnd = n;
 }
 
+/* the click: 900 Hz that dies away within a few ms, driven hard (clipped)
+   so the short sound is loud enough: a "tock" rather than a beep, which a
+   tone at the buzzer's resonance (2400 Hz) sounds like. The Toon 1's
+   speaker needs it longer (15 ms) to be heard; the buzzer 7 ms */
+static void add_click(float vol)
+{
+	int n = RATE * (toon1 ? 15 : 7) / 1000;
+	float tau = RATE * (toon1 ? 0.005f : 0.003f);
+
+	snd = malloc(n * sizeof(*snd));
+	if (!snd)
+		return;
+	for (int i = 0; i < n; i++) {
+		float x = 3 * sinf(2 * (float)M_PI * 900 * i / RATE) * expf(-(float)i / tau);
+
+		snd[i] = (int16_t)(LV_CLAMP(-1.0f, x, 1.0f) * vol * 32000);
+	}
+	nsnd = n;
+}
+
 static uint32_t rd32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
 static uint16_t rd16(const uint8_t *p) { return p[0] | p[1] << 8; }
 
@@ -182,9 +202,9 @@ static void load(void)
 	vol = (conf_value("volume", buf, sizeof(buf)) ? LV_CLAMP(0, atoi(buf), 100) : toon1 ? 30 : 70) / 100.0f;
 	if (!conf_value("tap", tap, sizeof(tap)) || !strcmp(tap, "off") || vol <= 0)
 		return;
-	/* at the buzzer's resonance; the same short tone on the Toon 1 */
+	/* the beep at the buzzer's resonance; both the same on the Toon 1 */
 	if (!strcmp(tap, "click")) {
-		add_tone(2400, 12, vol);
+		add_click(vol);
 	} else if (!strcmp(tap, "beep")) {
 		add_tone(2400, 60, vol);
 	} else {

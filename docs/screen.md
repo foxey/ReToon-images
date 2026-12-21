@@ -80,7 +80,10 @@ around it (first picture above). The ring and its knob are the temperature
 asked for: turn the knob or use − and +. The large number is the room now,
 with a small dot on the ring at that temperature. The ring is orange while
 heating, blue when the target is reached and grey when off. It works for the
-Toon's own thermostat and for any `climate` entity of Home Assistant.
+Toon's own thermostat and for any `climate` entity of Home Assistant. In the ring it says
+what the device does now ("Heating", "Cooling", "Idle"). A device that does
+not report that, as many air conditioners, shows its mode instead
+("Heat", "Cool").
 
 On the Toon's own thermostat, with the week program on, the active preset
 button shows who chose it, and the line under "Idle"/"Heating" says what
