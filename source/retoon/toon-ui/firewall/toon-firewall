@@ -197,6 +197,10 @@ EOT
 		echo '		iifname "wpan0" meta l4proto udp counter accept'
 		echo '		iifname "wpan0" tcp dport 53 counter accept'
 	fi
+	# mDNS to the link-local group, from any source: hosts on the LAN that got an
+	# address in the Thread network's prefix are not in our local networks, but they
+	# ask for the Thread services we publish. Only hosts on the same link can send it.
+	echo '		ip6 daddr ff02::fb udp dport 5353 accept'
 	rule udp 5353 "$L4" "$L6"
 	rule tcp "80, 443" "$W4" "$W6"
 	rule tcp 22 "$K4" "$K6"

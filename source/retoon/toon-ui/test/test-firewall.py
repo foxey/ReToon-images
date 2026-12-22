@@ -54,6 +54,8 @@ with tempfile.TemporaryDirectory() as d:
 
     # IGMP queries from the router: unanswered, a switch with IGMP snooping stops sending multicast (mDNS)
     assert 'ip protocol igmp accept' in fw(env, 'rules').stdout
+    # mDNS queries from hosts with a Thread-prefix address (not a local network) must be answered
+    assert 'ip6 daddr ff02::fb udp dport 5353 accept' in fw(env, 'rules').stdout
 
     # the local network cannot be taken away
     conf.write_text('enabled=1\nweb=10.9.0.0/16\n')
