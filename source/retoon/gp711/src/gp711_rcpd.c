@@ -16,8 +16,17 @@
  * energy scan (answers UNIMPLEMENTED), TX power levels (value is stored, the
  * radio stays at its "0 dBm" setting), CCA threshold, and the
  * RSSI figure is an uncalibrated estimate.
- * Frame-pending handling for sleepy end devices is whatever the chip does by
- * default (untested).
+ *
+ * Frame pending for sleepy end devices: with source match enabled (as
+ * OpenThread does) the host's tables decide. With it disabled (Zigbee on
+ * Host never enables it) an RCP must set frame pending in the ACK to every
+ * data request, and the chip cannot: it only matches its tables. So then
+ * the daemon fills those tables itself with the devices that join or poll
+ * (the short address from the association response the host sends, the
+ * source of association and data requests), most recently heard first.
+ * Without this, a sleepy device that polls for its network key after
+ * joining gets an ACK without frame pending, turns its receiver off, and
+ * the key is lost (NO_ACK).
  */
 
 #define _GNU_SOURCE		/* posix_openpt, ptsname */
@@ -128,6 +137,11 @@ static struct {
 	int n_short, n_ext;
 	uint16_t src_short[SRC_MATCH_MAX];
 	uint8_t src_ext[SRC_MATCH_MAX][8];
+	/* with source match disabled: the devices heard joining or polling,
+	   most recent first, same byte order as src_short and src_ext */
+	int n_learn_short, n_learn_ext;
+	uint16_t learn_short[DP_MAX_SHORT];
+	uint8_t learn_ext[DP_MAX_EXT][8];
 } st;
 
 static int client = -1;
@@ -233,12 +247,17 @@ static int get_uint(const uint8_t *p, int len, unsigned int *v)
 	return 0;
 }
 
+#define PROP_MAX	300	/* bytes of one property's value; a frame is far smaller */
+
 /* Send PROP_VALUE_IS for one property with a raw value. */
 static void send_prop(uint8_t tid, unsigned int prop, const uint8_t *val, int len)
 {
 	uint8_t buf[320];
 	int n = 0;
 
+	/* what the host set comes back in its own length: it must fit */
+	if (len < 0 || len > PROP_MAX)
+		return;
 	buf[n++] = SPINEL_HEADER_FLAG | tid;
 	buf[n++] = CMD_PROP_VALUE_IS;
 	n += put_uint(buf + n, prop);
@@ -333,11 +352,26 @@ static void radio_restart(void)
 		fprintf(stderr, "gp711-rcpd: data pending did not start, no frame pending for sleepy devices\n");
 }
 
+/* The tables that decide frame pending now: the host's, or the learned ones. */
+static int dp_short(const uint16_t **s)
+{
+	*s = st.src_match ? st.src_short : st.learn_short;
+	return st.src_match ? st.n_short : st.n_learn_short;
+}
+
+static int dp_ext(const uint8_t (**e)[8])
+{
+	*e = (const uint8_t (*)[8])(st.src_match ? st.src_ext : st.learn_ext);
+	return st.src_match ? st.n_ext : st.n_learn_ext;
+}
+
 /* Put the source-match tables into the chip (extended addresses as on air). */
 static void dp_update(void)
 {
 	uint8_t ext[DP_MAX_EXT][8];
-	int i, j, ns = st.src_match ? st.n_short : 0, ne = st.src_match ? st.n_ext : 0;
+	const uint16_t *s;
+	const uint8_t (*e)[8];
+	int i, j, ns = dp_short(&s), ne = dp_ext(&e);
 
 	if (!st.dp)
 		return;
@@ -346,73 +380,165 @@ static void dp_update(void)
 		     ns, ne, DP_MAX_SHORT, DP_MAX_EXT);
 	for (i = 0; i < ne && i < DP_MAX_EXT; i++)
 		for (j = 0; j < 8; j++)
-			ext[i][j] = st.src_ext[i][7 - j];
-	if (!dp_set(st.src_short, ns, (const uint8_t (*)[8])ext, ne))
+			ext[i][j] = e[i][7 - j];
+	if (!dp_set(s, ns, (const uint8_t (*)[8])ext, ne))
 		logv("src match: the chip did not take the tables");
 }
 
 /*
- * The source of a MAC data request that asks for an ACK, as on air: returns
- * its length (2 short, 8 extended), or 0 for any other frame. The command
- * identifier is outside the encrypted part, also in secured frames.
+ * Parse the MAC header of a command frame that asks for an ACK: returns the
+ * command identifier, or -1 for any other frame. *dst and *src point at the
+ * addresses as on air, *dlen and *slen give their length (0, 2 or 8), and
+ * *pay at the byte after the identifier. The command identifier is outside
+ * the encrypted part, also in secured frames.
  */
-static int data_request_source(const uint8_t *f, int len, const uint8_t **src)
+static int mac_command(const uint8_t *f, int len, const uint8_t **dst, int *dlen,
+		       const uint8_t **src, int *slen, const uint8_t **pay)
 {
 	static const int key_id_len[] = { 0, 1, 5, 9 };
 	int fcf, dmode, smode, dpan, span, comp, n = 3;
 
 	if (len < 3)
-		return 0;
+		return -1;
 	fcf = f[0] | f[1] << 8;
 	if ((fcf & 0x07) != 3 || !(fcf & 0x20) || (fcf & 0x200))
-		return 0;			/* not a command, no ACK, IEs */
+		return -1;			/* not a command, no ACK, IEs */
 	dmode = fcf >> 10 & 3;
 	smode = fcf >> 14 & 3;
 	comp = fcf & 0x40;
-	if (smode < 2)
-		return 0;
+	if (dmode == 1 || smode == 1)
+		return -1;
 	if ((fcf >> 12 & 3) < 2) {		/* 2003/2006 */
 		dpan = dmode != 0;
-		span = !comp;
-	} else if (!dmode) {			/* 2015, the cases with a source */
+		span = smode != 0 && !comp;
+	} else if (!dmode) {			/* 2015 */
 		dpan = 0;
-		span = !comp;
+		span = smode != 0 && !comp;
 	} else if (dmode == 3 && smode == 3) {
 		dpan = !comp;
 		span = 0;
 	} else {
 		dpan = 1;
-		span = !comp;
+		span = smode != 0 && !comp;
 	}
-	n += (dpan ? 2 : 0) + (dmode == 3 ? 8 : dmode == 2 ? 2 : 0) + (span ? 2 : 0);
+	n += dpan ? 2 : 0;
+	*dst = f + n;
+	*dlen = dmode == 3 ? 8 : dmode == 2 ? 2 : 0;
+	n += *dlen + (span ? 2 : 0);
 	*src = f + n;
-	n += smode == 3 ? 8 : 2;
+	*slen = smode == 3 ? 8 : smode == 2 ? 2 : 0;
+	n += *slen;
 	if (fcf & 0x08) {			/* auxiliary security header */
 		if (n >= len)
-			return 0;
+			return -1;
 		n += 1 + (f[n] & 0x20 ? 0 : 4) + key_id_len[f[n] >> 3 & 3];
 	}
-	if (n >= len || f[n] != 0x04)
+	if (n >= len)
+		return -1;
+	*pay = f + n + 1;
+	return f[n];
+}
+
+#define MAC_CMD_ASSOC_REQ	0x01
+#define MAC_CMD_ASSOC_RSP	0x02
+#define MAC_CMD_DATA_REQ	0x04
+
+/*
+ * The source of a MAC data request that asks for an ACK, as on air: returns
+ * its length (2 short, 8 extended), or 0 for any other frame.
+ */
+static int data_request_source(const uint8_t *f, int len, const uint8_t **src)
+{
+	const uint8_t *dst, *pay;
+	int dlen, slen;
+
+	if (mac_command(f, len, &dst, &dlen, src, &slen, &pay) != MAC_CMD_DATA_REQ)
 		return 0;
-	return smode == 3 ? 8 : 2;
+	return slen;
 }
 
 /* Did the chip set frame pending in its ACK to this frame? */
 static int acked_with_pending(const uint8_t *frame, int len)
 {
 	const uint8_t *src;
-	int i, j, n = st.dp && st.src_match ? data_request_source(frame, len, &src) : 0;
+	const uint16_t *s;
+	const uint8_t (*e)[8];
+	int ns = dp_short(&s), ne = dp_ext(&e);
+	int i, j, n = st.dp ? data_request_source(frame, len, &src) : 0;
 
-	for (i = 0; n == 2 && i < st.n_short && i < DP_MAX_SHORT; i++)
-		if (src[0] == (st.src_short[i] & 0xff) && src[1] == st.src_short[i] >> 8)
+	for (i = 0; n == 2 && i < ns && i < DP_MAX_SHORT; i++)
+		if (src[0] == (s[i] & 0xff) && src[1] == s[i] >> 8)
 			return 1;
-	for (i = 0; n == 8 && i < st.n_ext && i < DP_MAX_EXT; i++) {
-		for (j = 0; j < 8 && src[j] == st.src_ext[i][7 - j]; j++)
+	for (i = 0; n == 8 && i < ne && i < DP_MAX_EXT; i++) {
+		for (j = 0; j < 8 && src[j] == e[i][7 - j]; j++)
 			;
 		if (j == 8)
 			return 1;
 	}
 	return 0;
+}
+
+/*
+ * Source match disabled: remember a device that joins or polls, as on air
+ * (2 or 8 bytes), at the front of its table; the oldest drops off a full
+ * table. Returns 1 when the set of addresses changed.
+ */
+static int learn(const uint8_t *a, int alen)
+{
+	int i, j, n, found;
+
+	if (alen == 2) {
+		uint16_t v = a[0] | a[1] << 8;
+
+		if (v >= 0xfff8)		/* broadcast, "none" */
+			return 0;
+		n = st.n_learn_short;
+		for (i = 0; i < n && st.learn_short[i] != v; i++)
+			;
+		found = i < n;
+		if (!found)
+			i = n < DP_MAX_SHORT ? n++ : n - 1;	/* new, or the oldest goes */
+		memmove(st.learn_short + 1, st.learn_short, i * sizeof(st.learn_short[0]));
+		st.learn_short[0] = v;
+		st.n_learn_short = n;
+		return !found;
+	}
+	if (alen != 8)
+		return 0;
+	n = st.n_learn_ext;
+	for (i = 0; i < n; i++) {
+		for (j = 0; j < 8 && a[j] == st.learn_ext[i][7 - j]; j++)
+			;
+		if (j == 8)
+			break;
+	}
+	found = i < n;
+	if (!found)
+		i = n < DP_MAX_EXT ? n++ : n - 1;
+	memmove(st.learn_ext + 1, st.learn_ext, i * sizeof(st.learn_ext[0]));
+	for (j = 0; j < 8; j++)
+		st.learn_ext[0][j] = a[7 - j];
+	st.n_learn_ext = n;
+	return !found;
+}
+
+/* A frame heard (rx) or about to be sent (tx): learn the sleepy devices. */
+static void learn_from(const uint8_t *f, int len, int tx)
+{
+	const uint8_t *dst, *src, *pay;
+	int dlen, slen, cmd, changed = 0;
+
+	if (st.src_match || st.promiscuous)
+		return;
+	cmd = mac_command(f, len, &dst, &dlen, &src, &slen, &pay);
+	if (!tx && (cmd == MAC_CMD_DATA_REQ || cmd == MAC_CMD_ASSOC_REQ))
+		changed = learn(src, slen);
+	else if (tx && cmd == MAC_CMD_ASSOC_RSP && pay + 3 <= f + len && pay[2] == 0)
+		changed = learn(pay, 2) | learn(dst, dlen);	/* new address, status */
+	if (changed) {
+		logv("frame pending for %d short, %d extended", st.n_learn_short, st.n_learn_ext);
+		dp_update();
+	}
 }
 
 static uint64_t now_us(void)
@@ -436,12 +562,14 @@ static void forward_frame(const uint8_t *frame, int len, int quality, int level)
 {
 	uint8_t v[160];
 	uint16_t fcs = mac_fcs(frame, len);
-	int n = 0;
+	int n = 0, pending;
 
 	(void)level;
 	st.last_rssi = quality_to_rssi(quality);
 	if (!st.raw_enabled)
 		return;
+	pending = acked_with_pending(frame, len);	/* before learning: as acked */
+	learn_from(frame, len, 0);
 
 	v[n++] = (len + 2) & 0xff;
 	v[n++] = (len + 2) >> 8;
@@ -451,7 +579,7 @@ static void forward_frame(const uint8_t *frame, int len, int quality, int level)
 	v[n++] = fcs >> 8;
 	v[n++] = st.last_rssi;		/* RSSI */
 	v[n++] = 0x80;			/* noise floor: unknown */
-	v[n++] = acked_with_pending(frame, len) ? 0x10 : 0;	/* flags: acked with FP */
+	v[n++] = pending ? 0x10 : 0;	/* flags: acked with FP */
 	v[n++] = 0;
 	v[n++] = 10;			/* PHY data: channel, LQI, timestamp */
 	v[n++] = 0;
@@ -546,6 +674,9 @@ static void transmit(uint8_t tid, const uint8_t *p, int len)
 	cca_tries = 1 + ((int)flen + 3 < len ? p[3 + flen] : 4);
 	tries = 1 + ((int)flen + 4 < len ? p[4 + flen] : 3);
 	ack = p[2] & 0x20;
+	/* the host's FCS is in flen; an association response gives a new
+	   sleepy child its address before it polls for the network key */
+	learn_from(p + 2, flen - 2, 1);
 	for (;;) {
 		/* the host includes two FCS bytes, the radio adds its own */
 		tx_status = -1;
@@ -693,7 +824,7 @@ static void prop_set(uint8_t tid, unsigned int prop, const uint8_t *p, int len)
 		dp_update();
 		return send_prop(tid, prop, p, 0);
 	}
-	if (len < 1)
+	if (len < 1 || len > PROP_MAX)
 		return send_status(tid, STATUS_INVALID_ARGUMENT);
 
 	switch (prop) {

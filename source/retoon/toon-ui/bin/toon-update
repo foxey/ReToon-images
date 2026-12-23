@@ -51,8 +51,9 @@ cleanup() {
 	if [ -n "$rw" ]; then
 		rm -rf $DL
 		sync
-		mount -o remount,ro /mnt/data 2>/dev/null
 	fi
+	# others leave the partition writable while the lock is there
+	mount -o remount,ro /mnt/data 2>/dev/null
 	rmdir $LOCK 2>/dev/null
 }
 fail() {
@@ -136,11 +137,13 @@ fi
 
 # install: unpack the archive onto the data partition while it comes in,
 # check what is needed, then put it in place
-free=$(df -k /mnt/data | tail -n 1 | awk '{print $4}')
-[ "$free" -gt $NEED ] || fail "Not enough room on the data partition."
 mount -o remount,rw /mnt/data || fail "Cannot write to the data partition."
 rw=1
+# what an update left that a power cut ended counts as used: first remove it
 rm -rf $DL
+sync
+free=$(df -k /mnt/data | tail -n 1 | awk '{print $4}')
+[ "$free" -gt $NEED ] || fail "Not enough room on the data partition."
 mkdir -p $DL
 # The archive into $TMP, going on where a broken download stopped. GitHub
 # sends it from a signed address that is valid for a few minutes: when a

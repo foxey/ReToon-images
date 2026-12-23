@@ -40,6 +40,7 @@ struct mq {
 	char *bri_state_t, *bri_cmd_t, *bri_path;
 	int bri_scale;
 	bool json, manual, subscribed;
+	char *sub_state, *sub_bri;		/* the topics it is subscribed to */
 	struct mq *next;
 };
 static struct mq *list;
@@ -357,14 +358,40 @@ static void mq_clear(struct mq *e)
 		set(f[i], NULL);
 }
 
+static bool same(const char *a, const char *b)
+{
+	return !strcmp(a ? a : "", b ? b : "");
+}
+
+/* does another entity listen to this topic (zigbee2mqtt has all values of a
+   device on one)? */
+static bool topic_shared(const struct mq *but, const char *t)
+{
+	for (const struct mq *m = list; m; m = m->next)
+		if (m != but && m->subscribed && (same(m->sub_state, t) || same(m->sub_bri, t)))
+			return true;
+	return false;
+}
+
+static void mq_unsub(struct mq *m)
+{
+	char **t[] = { &m->sub_state, &m->sub_bri };
+
+	for (size_t i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
+		if (*t[i] && m->subscribed && cur && online && !topic_shared(m, *t[i]))
+			mosquitto_unsubscribe(cur->m, NULL, *t[i]);
+		set(t[i], NULL);
+	}
+	m->subscribed = false;
+}
+
 static void mq_remove(const char *id)
 {
 	struct mq **pp = &list, *e;
 
 	for (; (e = *pp); pp = &e->next)
 		if (!strcmp(e->id, id)) {
-			if (e->subscribed && cur && online && e->state_t)
-				mosquitto_unsubscribe(cur->m, NULL, e->state_t);
+			mq_unsub(e);
 			*pp = e->next;
 			mq_clear(e);
 			free(e);
@@ -374,15 +401,22 @@ static void mq_remove(const char *id)
 		}
 }
 
+/* taken away for good: its last value must not stay (a thermostat may use it) */
+static void mq_gone(const char *id)
+{
+	struct entity *e = ent_find(id);
+
+	mq_remove(id);
+	if (e && e->state)
+		ent_set(e, "unavailable");
+}
+
 static struct mq *mq_new(const char *id)
 {
 	struct mq *e = mq_find(id);
 
 	if (e) {
-		bool sub = e->subscribed;
-
-		mq_clear(e);
-		e->subscribed = sub;
+		mq_clear(e);	/* what it is subscribed to stays: mq_attach compares */
 		return e;
 	}
 	e = calloc(1, sizeof(*e));
@@ -414,11 +448,19 @@ static void mq_attach(struct mq *m)
 	e->dirty = true;
 	if (!m->state_t && !e->state)
 		ent_set(e, !strcmp(m->comp, "button") ? "unknown" : "off");
+	if (m->subscribed && (!same(m->sub_state, m->state_t) || !same(m->sub_bri, m->bri_state_t))) {
+		/* another topic now (a renamed device): the old value is not its */
+		if (!same(m->sub_state, m->state_t) && e->state)
+			ent_set(e, "unavailable");
+		mq_unsub(m);
+	}
 	if (cur && online && !m->subscribed) {
 		if (m->state_t)
 			mosquitto_subscribe(cur->m, NULL, m->state_t, 0);
 		if (m->bri_state_t && (!m->state_t || strcmp(m->bri_state_t, m->state_t)))
 			mosquitto_subscribe(cur->m, NULL, m->bri_state_t, 0);
+		set(&m->sub_state, m->state_t);
+		set(&m->sub_bri, m->bri_state_t);
 		m->subscribed = true;
 	}
 }
@@ -431,11 +473,8 @@ void mqtt_restart(void)
 	for (m = list; m; m = m->next) {
 		struct entity *e = ent_find(m->id);
 
-		if (m->subscribed && !(e && e->wanted)) {
-			if (cur && online && m->state_t)
-				mosquitto_unsubscribe(cur->m, NULL, m->state_t);
-			m->subscribed = false;
-		}
+		if (m->subscribed && !(e && e->wanted))
+			mq_unsub(m);
 		mq_attach(m);
 	}
 	ent_flush();
@@ -712,7 +751,7 @@ static void on_config(const char *rest, const char *payload, size_t len)
 		if (cJSON_IsObject(cfg))
 			add_discovered(id, parts[0], cfg, cfg);
 		else if (!len)
-			mq_remove(id);		/* an empty message takes it away */
+			mq_gone(id);		/* an empty message takes it away */
 	} else {
 		/* one message for a whole device: its parts are under "cmps" */
 		cmps = cfg_get(cfg, "components", "cmps");
@@ -734,21 +773,26 @@ static void on_config(const char *rest, const char *payload, size_t len)
 static void load_topics(void)
 {
 	struct mq *m, *next;
-	char *buf = NULL, id[96];
+	char *buf = NULL, id[96], (*was)[sizeof(m->id)];
+	int nwas = 0;
 	cJSON *doc, *t;
 	FILE *f;
 	long n;
 
 	mt_topics = mtime(TOPICS_FILE);
+	was = calloc(nlist + 1, sizeof(*was));
 	for (m = list; m; m = next) {
 		next = m->next;
-		if (m->manual)
+		if (m->manual) {
+			if (was)
+				snprintf(was[nwas++], sizeof(*was), "%s", m->id);
 			mq_remove(m->id);
+		}
 	}
 	list_dirty = true;
 	f = fopen(TOPICS_FILE, "r");
 	if (!f)
-		return;
+		goto out;
 	fseek(f, 0, SEEK_END);
 	n = ftell(f);
 	rewind(f);
@@ -794,6 +838,11 @@ static void load_topics(void)
 #undef TXT
 	}
 	cJSON_Delete(doc);
+out:
+	for (int i = 0; i < nwas; i++)
+		if (!mq_find(was[i]))
+			mq_gone(was[i]);
+	free(was);
 	ent_flush();
 }
 

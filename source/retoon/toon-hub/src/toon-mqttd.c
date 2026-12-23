@@ -344,13 +344,15 @@ static FILE *text_file(const char *text)
 /*
  * While one round of values is made, each state is read once and the values
  * come from that copy: some thirty values out of the same few states was the
- * larger part of this program's work on a Toon 1.
+ * larger part of this program's work on a Toon 1. Per thread: only the main
+ * loop makes rounds, the links' own threads read the states directly.
  */
 static struct snap {
 	const char *path;
 	char *text;		/* NULL: no such state */
 } snaps[12];
-static int snapping, nsnaps;
+static __thread int snapping;
+static int nsnaps;
 
 static void snap_begin(void)
 {
@@ -916,15 +918,62 @@ static void air_attributes(int all)
 
 /*
  * The readings of meter adapters (toon-zwaved): one sensor each for what is
- * in retoon/meter, "n<node>_<what>=<value>". Announced when they come,
- * taken away when they go (the adapter was turned off).
+ * in retoon/meter, "n<node>_<what>=<value>". Announced when they come; the
+ * values are kept by the broker, as an adapter sends a value only when it
+ * changes. A sensor stays when the reading is gone for a while (toon-zwaved
+ * restarted) and is taken away, with its value, when its adapter is no
+ * longer ticked (config/zwave.conf "meters=").
+ *
+ * The kept values come back when connecting (the subscription to our own
+ * meter topics): so these sensors are known after a restart, and what
+ * toon-zwaved does not have (it restarted, the Toon rebooted) is given back
+ * to it on retoon/meter/restore.
  */
 #define MAX_METER	64
+#define ZWAVE_CONF	"/mnt/data/toon-os/config/zwave.conf"
+#define RESTORE_S	30
 static struct meter_entity {
 	char key[48], last[32];
 	int announced;
 } meters[MAX_METER];
 static int nmeters, meter_nodes;
+static struct { char key[48], val[32]; } kept[MAX_METER];
+static int nkept;
+static pthread_mutex_t kept_lock = PTHREAD_MUTEX_INITIALIZER;
+
+/* a kept retained <base>/meter/<key> from Home Assistant's broker (its thread) */
+static void meter_kept(const char *key, const char *val, int len)
+{
+	if (key[0] != 'n' || !strchr(key, '_') || strchr(key, '/') || strlen(key) >= sizeof(kept[0].key) ||
+	    len <= 0 || len >= (int)sizeof(kept[0].val))
+		return;
+	pthread_mutex_lock(&kept_lock);
+	if (nkept < MAX_METER) {
+		snprintf(kept[nkept].key, sizeof(kept[0].key), "%s", key);
+		snprintf(kept[nkept++].val, sizeof(kept[0].val), "%.*s", len, val);
+	}
+	pthread_mutex_unlock(&kept_lock);
+}
+
+/* is the adapter ticked in the web interface? on: "meters=" (read once a round) */
+static int meter_ticked(const char *on, int id)
+{
+	const char *p = on;
+
+	while (*p) {
+		char *end;
+		long n = strtol(p, &end, 10);
+
+		if (end == p) {
+			p++;
+			continue;
+		}
+		if (n == id)
+			return 1;
+		p = end;
+	}
+	return 0;
+}
 
 static void meter_name(const char *what, char *out, size_t len)
 {
@@ -1083,24 +1132,39 @@ static void ot_publish(int all)
 
 static void meter_publish(int all)
 {
-	char line[96], topic[160], seen[MAX_METER] = { 0 };
+	static time_t restored;
+	char line[96], topic[160], seen[MAX_METER] = { 0 }, restore[MAX_METER * 80], on[160] = "";
 	int nodes[8], nn = 0;
-	FILE *f = snap_open(METER_FILE);
+	size_t rn = 0;
+	FILE *f;
 
+	file_value(ZWAVE_CONF, "meters", on, sizeof(on));
+	/* the values the broker kept for us: known sensors (after a restart) */
+	pthread_mutex_lock(&kept_lock);
+	for (int k = 0; k < nkept; k++) {
+		int i;
+
+		for (i = 0; i < nmeters && strcmp(meters[i].key, kept[k].key); i++)
+			;
+		if (i == nmeters && nmeters < MAX_METER) {
+			snprintf(meters[nmeters].key, sizeof(meters[0].key), "%s", kept[k].key);
+			snprintf(meters[nmeters].last, sizeof(meters[0].last), "%s", kept[k].val);
+			meters[nmeters++].announced = 1;	/* its announcement is kept too */
+		}
+	}
+	nkept = 0;
+	pthread_mutex_unlock(&kept_lock);
+
+	f = snap_open(METER_FILE);
 	while (f && fgets(line, sizeof(line), f)) {
 		char *eq = strchr(line, '='), *nl;
-		int i, node_id;
+		int i;
 
 		if (line[0] != 'n' || !eq || !strchr(line, '_'))
 			continue;
 		*eq = 0;
 		if ((nl = strchr(eq + 1, '\n')))
 			*nl = 0;
-		node_id = atoi(line + 1);
-		for (i = 0; i < nn && nodes[i] != node_id; i++)
-			;
-		if (i == nn && nn < 8)
-			nodes[nn++] = node_id;
 		for (i = 0; i < nmeters && strcmp(meters[i].key, line); i++)
 			;
 		if (i == nmeters) {
@@ -1115,28 +1179,55 @@ static void meter_publish(int all)
 			continue;
 		snprintf(meters[i].last, sizeof(meters[i].last), "%.31s", eq + 1);
 		snprintf(topic, sizeof(topic), "%s/meter/%.47s", base, line);
-		publish(&ext, topic, eq + 1, 0);
+		publish(&ext, topic, eq + 1, 1);
 	}
 	if (f)
 		fclose(f);
+	for (int i = 0; i < nmeters; ) {
+		int id = atoi(meters[i].key + 1), k;
+
+		/* no longer ticked (or the radio is off): the sensor and its value go */
+		if (!meter_ticked(on, id)) {
+			meter_discovery(&meters[i], 1);
+			snprintf(topic, sizeof(topic), "%s/meter/%s", base, meters[i].key);
+			publish(&ext, topic, "", 1);
+			meters[i] = meters[--nmeters];
+			seen[i] = seen[nmeters];
+			continue;
+		}
+		/* toon-zwaved does not have it: give it back */
+		if (!seen[i] && meters[i].last[0] && rn < sizeof(restore) - 96)
+			rn += snprintf(restore + rn, sizeof(restore) - rn, "%s=%s\n",
+				       meters[i].key, meters[i].last);
+		for (k = 0; k < nn && nodes[k] != id; k++)
+			;
+		if (k == nn && nn < 8)
+			nodes[nn++] = id;
+		i++;
+	}
+	if (rn && time(NULL) - restored >= RESTORE_S) {
+		restored = time(NULL);
+		publish(&loc, LOCAL_BASE "/meter/restore", restore, 0);
+	}
 	/* names say which adapter once there is more than one: announce again */
 	if (nn != meter_nodes) {
 		meter_nodes = nn;
 		for (int i = 0; i < nmeters; i++)
 			meters[i].announced = 0;
 	}
-	for (int i = 0; i < nmeters; ) {
-		if (!seen[i]) {
-			meter_discovery(&meters[i], 1);
-			meters[i] = meters[--nmeters];
-			seen[i] = seen[nmeters];
-			continue;
-		}
+	for (int i = 0; i < nmeters; i++) {
 		if (!meters[i].announced || all)
 			meter_discovery(&meters[i], 0);
-		i++;
+		if (all && !seen[i] && meters[i].last[0]) {
+			snprintf(topic, sizeof(topic), "%s/meter/%s", base, meters[i].key);
+			publish(&ext, topic, meters[i].last, 1);
+		}
 	}
 }
+
+/* the round of values, and the announcement when a link comes up (from that
+   link's own thread): one at a time */
+static pthread_mutex_t round_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static void publish_states(int all)
 {
@@ -1144,6 +1235,7 @@ static void publish_states(int all)
 	char topic[160], value[96], lim[48];
 	unsigned int i;
 
+	pthread_mutex_lock(&round_lock);
 	snap_begin();
 	/* the installation's hot water limits came (or changed) after the
 	   announcement: announce again, with them */
@@ -1182,6 +1274,7 @@ static void publish_states(int all)
 			page_discovery();
 	}
 	snap_end();
+	pthread_mutex_unlock(&round_lock);
 }
 
 /* who the next boiler command comes from, for the thermostat's change log:
@@ -1362,6 +1455,16 @@ static void on_message(struct mosquitto *m, void *arg, const struct mosquitto_me
 			return;
 		}
 	}
+	/* our own meter values: the kept ones (see meter_publish); the others
+	   are what we just sent, coming back */
+	if (l == &ext && !strncmp(msg->topic, base, blen) && !strncmp(msg->topic + blen, "/meter/", 7)) {
+		if (msg->retain) {
+			meter_kept(msg->topic + blen + 7, msg->payload, msg->payloadlen);
+			if (write(wake_pipe[1], "", 1) < 0)
+				return;
+		}
+		return;
+	}
 	/* a renamed Toon also takes commands on the topics of its id */
 	if (l == &ext && idbase[0] && !strncmp(msg->topic, idbase, strlen(idbase)) &&
 	    msg->topic[strlen(idbase)] == '/') {
@@ -1418,6 +1521,8 @@ static void on_connect(struct mosquitto *m, void *arg, int rc)
 		mosquitto_subscribe(m, NULL, topic, 0);
 		snprintf(topic, sizeof(topic), "%s/+/+/set", base);
 		mosquitto_subscribe(m, NULL, topic, 0);
+		snprintf(topic, sizeof(topic), "%s/meter/+", base);	/* the kept values */
+		mosquitto_subscribe(m, NULL, topic, 0);
 		if (idbase[0]) {
 			/* the commands of the id's topics; its old kept status goes */
 			snprintf(topic, sizeof(topic), "%s/+/set", idbase);
@@ -1427,7 +1532,9 @@ static void on_connect(struct mosquitto *m, void *arg, int rc)
 			snprintf(topic, sizeof(topic), "%s/status", idbase);
 			mosquitto_publish(m, NULL, topic, 0, NULL, 0, true);
 		}
+		pthread_mutex_lock(&round_lock);
 		publish_discovery();
+		pthread_mutex_unlock(&round_lock);
 		snprintf(topic, sizeof(topic), "%s/status", base);
 		publish(l, topic, "online", 1);
 	}

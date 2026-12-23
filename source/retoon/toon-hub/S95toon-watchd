@@ -1,0 +1,19 @@
+#!/bin/sh
+# Starts the ReToon daemons again when one stops by itself (toon-watchd).
+# Last in the start and first in the stop: it must not bring back what a
+# shutdown stops.
+PIDFILE=/var/run/toon-watchd.pid
+
+case "$1" in
+  start)
+	start-stop-daemon -S -q -b -m -p $PIDFILE -x /bin/sh -- /usr/bin/toon-watchd
+	;;
+  stop)
+	start-stop-daemon -K -q -p $PIDFILE
+	rm -f $PIDFILE
+	;;
+  restart)
+	$0 stop; sleep 1; $0 start
+	;;
+esac
+exit 0

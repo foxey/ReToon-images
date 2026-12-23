@@ -34,7 +34,9 @@
  * during which the Toon stays powered and does not cool: its first
  * REBOOT_S seconds do not count (a reboot takes about 60). A power cut writes
  * nothing, so all of its time counts, as does the time after a clean stop
- * beyond REBOOT_S (switched off cleanly, then unplugged).
+ * beyond REBOOT_S (switched off cleanly, then unplugged). When only this
+ * program stopped (a crash, a restart of it) the copy in /run is still there:
+ * the Toon stayed on and nothing cooled.
  * The sensor value itself is smoothed with tau = 180 s.
  *
  * The parameter set follows the Toon's own part number (pn= in
@@ -381,10 +383,15 @@ struct heat { double board, on, bright; };
 
 static void heat_load(struct heat *h, const struct tcorr *c)
 {
-	FILE *f = fopen(STATE_SAVED, "r");
+	FILE *f = fopen(STATE_RUN, "r");
 	long saved = 0, off;
-	int clean = 0;
+	int clean = 0, running = f != NULL;
 	char line[64];
+
+	/* kept in memory, so the Toon stayed on: only this program stopped
+	   (a crash too, after which the saved copy is an old one) */
+	if (!f)
+		f = fopen(STATE_SAVED, "r");
 
 	memset(h, 0, sizeof(*h));	/* nothing saved: start cold */
 	if (!f)
@@ -397,6 +404,8 @@ static void heat_load(struct heat *h, const struct tcorr *c)
 		sscanf(line, "clean=%d", &clean);
 	}
 	fclose(f);
+	if (running)
+		return;		/* still as warm as it was */
 	off = time(NULL) - saved;
 	if (!saved || off < 0) {	/* no time or the clock is wrong */
 		memset(h, 0, sizeof(*h));

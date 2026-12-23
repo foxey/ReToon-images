@@ -65,6 +65,7 @@ case "$1" in
 	# ENABLE_M4, and a mailbox read after that hangs the A9 bus.
 	PID=$(cat $PIDFILE 2>/dev/null)
 	start-stop-daemon -K -q -p $PIDFILE
+	rm -f $PIDFILE	# stopped on purpose (toon-watchd)
 	for i in 1 2 3 4 5 6 7 8 9 10; do
 		[ -n "$PID" ] && kill -0 $PID 2>/dev/null || break
 		sleep 0.5

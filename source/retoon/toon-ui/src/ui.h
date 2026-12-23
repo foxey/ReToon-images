@@ -72,7 +72,8 @@ extern uint32_t ui_colors[UI_COLOR_COUNT];
 extern lv_font_t *f_small, *f_body, *f_head, *f_mid, *f_big;
 extern lv_font_t *i_tiny, *i_small, *i_mid, *i_big;
 lv_font_t *icon_font(int px);	/* 96 or 144: made on first use */
-lv_font_t *clock_font(int size);	/* the clock's digits at another size */
+lv_font_t *clock_font(int size, int min);	/* the clock's digits at another size */
+void clock_font_put(const lv_font_t *f);	/* ... no longer used by a label */
 void clock_fonts_new(void);		/* the pages are built again: old sizes may go */
 /* UTF-8 text of an "mdi:name" icon; fallback when the name is unknown */
 const char *mdi(const char *name, const char *fallback);
@@ -209,6 +210,7 @@ void apps_init(void);
 lv_obj_t *apps_camera_picture(lv_obj_t *parent, const char *camera, int w, int h);
 void apps_poll(void);
 lv_obj_t *apps_card(lv_obj_t *parent, cJSON *cfg, int w);
+void apps_card_full(lv_obj_t *root);	/* it has a whole screen to itself */
 void apps_close(void);		/* the open app screen */
 
 /* touch calibration (touchcal.c) */

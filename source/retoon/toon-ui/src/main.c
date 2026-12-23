@@ -93,13 +93,14 @@ lv_font_t *icon_font(int px)
 }
 
 /*
- * The clock's digits at a size of their own (a clock card made taller). A
- * few sizes are kept: a page that is built again reuses them. When all
- * places are taken, a size that the pages built since clock_fonts_new()
- * do not use is freed (its clocks are gone). NULL when that does not
- * help either: the caller keeps f_big.
+ * The clock's digits at a size of their own (a clock card made taller, a
+ * tile whose value fills it). A few sizes are kept: a page that is built
+ * again reuses them. When all places are taken, one is freed that nothing
+ * uses: given back with clock_font_put(), or from pages older than the last
+ * clock_fonts_new() (its labels are gone). When that does not help either:
+ * the largest kept size below the one asked for but above min, else NULL.
  */
-static struct { int size; lv_font_t *f; unsigned int gen; } clocks[4];
+static struct { int size, users; lv_font_t *f; unsigned int gen; } clocks[6];
 static unsigned int clock_gen;
 
 void clock_fonts_new(void)
@@ -107,34 +108,52 @@ void clock_fonts_new(void)
 	clock_gen++;
 }
 
-lv_font_t *clock_font(int size)
+static lv_font_t *clock_take(unsigned int i)
+{
+	if (clocks[i].gen != clock_gen)
+		clocks[i].users = 0;	/* the pages that used it are gone */
+	clocks[i].gen = clock_gen;
+	clocks[i].users++;
+	return clocks[i].f;
+}
+
+/* a label no longer uses it (a font that is not one of these: nothing) */
+void clock_font_put(const lv_font_t *f)
+{
+	for (unsigned int i = 0; f && i < sizeof(clocks) / sizeof(clocks[0]); i++)
+		if (clocks[i].f == f && clocks[i].gen == clock_gen && clocks[i].users > 0)
+			clocks[i].users--;
+}
+
+lv_font_t *clock_font(int size, int min)
 {
 	static void *data;
 	static size_t len;
-	unsigned int i, n = sizeof(clocks) / sizeof(clocks[0]);
+	unsigned int i, n = sizeof(clocks) / sizeof(clocks[0]), near = n;
 
 	for (i = 0; i < n; i++)
-		if (clocks[i].f && clocks[i].size == size) {
-			clocks[i].gen = clock_gen;
-			return clocks[i].f;
-		}
+		if (clocks[i].f && clocks[i].size == size)
+			return clock_take(i);
 	for (i = 0; i < n && clocks[i].f; i++)
 		;
 	if (i == n) {
-		for (i = 0; i < n && clocks[i].gen == clock_gen; i++)
-			;
+		for (i = 0; i < n && clocks[i].gen == clock_gen && clocks[i].users > 0; i++)
+			if (clocks[i].size < size && clocks[i].size > min &&
+			    (near == n || clocks[i].size > clocks[near].size))
+				near = i;
 		if (i == n)
-			return NULL;
+			return near < n ? clock_take(near) : NULL;
 		lv_tiny_ttf_destroy(clocks[i].f);
 		clocks[i].f = NULL;
 	}
 	if (!data)
 		data = load_file("InterDisplay-Light.ttf", &len);
-	/* 0-9 and : */
 	clocks[i].f = lv_tiny_ttf_create_data_ex(data, len, size, LV_FONT_KERNING_NONE, 12);
-	clocks[i].size = clocks[i].f ? size : 0;
-	clocks[i].gen = clock_gen;
-	return clocks[i].f;
+	if (!clocks[i].f)
+		return NULL;
+	clocks[i].size = size;
+	clocks[i].users = 0;
+	return clock_take(i);
 }
 
 struct icon {

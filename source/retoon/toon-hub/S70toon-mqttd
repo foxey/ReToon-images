@@ -8,12 +8,12 @@ case "$1" in
 	;;
   stop)
 	start-stop-daemon -K -q -p $PIDFILE
+	rm -f $PIDFILE	# stopped on purpose (toon-watchd)
 	# it says "offline" on its way out: wait, or a restart finds it still there
 	for i in 1 2 3 4 5 6 7 8 9 10; do
 		pidof toon-mqttd >/dev/null || break
 		usleep 300000
 	done
-	rm -f $PIDFILE
 	;;
   restart)
 	$0 stop; sleep 1; $0 start

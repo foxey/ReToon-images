@@ -157,7 +157,9 @@
 #define data_ro()	0
 #else
 #define data_rw()	system("mount -o remount,rw /mnt/data 2>/dev/null")
-#define data_ro()	system("sync; mount -o remount,ro /mnt/data 2>/dev/null")
+/* not while toon-update is writing its download there */
+#define data_ro()	system("sync; [ -e /run/toon/update.lock ] || " \
+			       "mount -o remount,ro /mnt/data 2>/dev/null")
 #endif
 
 #ifndef CONF_FILE

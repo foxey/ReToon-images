@@ -375,7 +375,8 @@ static void aq_save(void)
 		fclose(f);
 		rename(AQ_FILE ".new", AQ_FILE);
 	}
-	if (system("sync; mount -o remount,ro /mnt/data 2>/dev/null")) { /* stays rw; the next writer closes it */ }
+	/* not while toon-update is writing its download there */
+	if (system("sync; [ -e /run/toon/update.lock ] || mount -o remount,ro /mnt/data 2>/dev/null")) { /* stays rw; the next writer closes it */ }
 }
 
 /* retoon/voc. index and pct_baseline: how far the resistance is below

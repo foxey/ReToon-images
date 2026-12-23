@@ -245,11 +245,9 @@ minutes; about 300 kB a file (almost two days) and one older file.
 "Download the measurements" gives both as one file (`GET
 /thermostat/measurements`).
 
-## Not tested
+## Tested
 
-All of the above was tested on a unit without a boiler module connected:
-program steps, holds, starting early (the decision, not the result), the
-sensor average, saving and restoring. The control rule was run against a
-simple simulated house (it reaches and holds the target and learns loss and
-factor close to the simulated ones). **No heat has been requested from a
-real boiler with this code yet**, so none of it has been seen working on one.
+Heating with a real boiler is confirmed to work. Program steps, holds, the
+sensor average, saving and restoring were tested on a unit, and the control
+rule also in a simulated house (it reaches and holds the target and learns
+loss and factor close to the simulated ones).

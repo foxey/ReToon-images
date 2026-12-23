@@ -38,7 +38,10 @@ was unusably slow. The native screen idles at a few percent.
   night from) when Home Assistant is not connected. For each of the two you
   can choose the background, card, text, accent and navigation bar colour
   (the bar the same colour as the background makes it blend in). Colours
-  chosen for a single card stay as they are.
+  chosen for a single card stay as they are. With "Always night theme while
+  dimmed" the screen uses the Night colours while it is dimmed, also with Day
+  or Automatic, and goes back on waking: a light theme then does not light
+  up the room at night.
 - **Dimmed:** when the screen dims, the home page can show a page of its
   own, full screen without the bar (a big clock, for example). The touch that
   wakes the screen, dimmed or off, with or without such a page, only wakes
@@ -198,7 +201,7 @@ shown. The file is watched: saving it rebuilds the screen.
 
 | Card | Notes |
 |---|---|
-| `tile` | name, state, icon, `color`, `hide_state`, our own `name_size` / `state_size` (`small`, `large`, `x-large`) and `name_color` / `state_color` (a colour name such as `red` or `#rrggbb`) and `on_color` (the tile's background while its entity is on; Home Assistant does not use these five), `tap_action` (`toggle`, `none`, `navigate`, `perform-action` with `perform_action`, `target`, `data`; `confirmation`: `true` or `{ "text": ... }` asks "Are you sure?" first). A number shows the decimals of the entity's "Display precision" in Home Assistant (or its integration's suggested precision); without one, at most one decimal |
+| `tile` | name, state, icon, `color`, `hide_state`, our own `name_size` / `state_size` (`small`, `large`, `x-large`; for the state also `fill`: the value as large as the tile allows, growing when the tile gets more columns or rows, with the icon and name small on top; `show_icon: false` / `show_name: false` leave those out, for a value alone, on the dimmed page for example; such a tile has no features and ignores `hide_state`) and `name_color` / `state_color` (a colour name such as `red` or `#rrggbb`) and `on_color` (the tile's background while its entity is on; Home Assistant does not use these five), `tap_action` (`toggle`, `none`, `navigate`, `perform-action` with `perform_action`, `target`, `data`; `confirmation`: `true` or `{ "text": ... }` asks "Are you sure?" first; `more-info` opens a group's members and does nothing for another entity; other actions, such as `url`, do nothing). A number shows the decimals of the entity's "Display precision" in Home Assistant (or its integration's suggested precision); without one, at most one decimal |
 | tile features | `light-brightness`, `media-player-volume-slider`, `cover-position` (a slider), `cover-open-close` (open, stop and close buttons), `target-temperature`, `select-options`, `climate-hvac-modes`, `climate-preset-modes`, `climate-fan-modes`, `climate-swing-modes`, and for a fan `fan-preset-modes` (its presets as buttons) and `fan-speed` (a slider, 0 % is off), and for an alarm `alarm-modes` (see `alarm-panel`; its `modes`, such as `armed_home`, without them every mode the alarm has) (the first known one is used). The button rows take their list as in Home Assistant (`options`, `hvac_modes`, `preset_modes`, `fan_modes`, `swing_modes`): only those, in that order, at most 5; without it all the entity's options (more than 5 heating modes: the first 4 and `off`) |
 | `heading` | `heading`, `icon`, `heading_style` |
 | `thermostat` | a dial: room and target temperature, − / +, buttons: a `climate-hvac-modes`, `climate-preset-modes`, `climate-fan-modes` or `climate-swing-modes` feature with its list as for a tile, else the entity's presets, or its modes when it has none; `features: []` (an empty list, "None" in the web interface): no buttons, as in Home Assistant; `style` `compact`, `bar` or `row` for smaller cards (see above) |

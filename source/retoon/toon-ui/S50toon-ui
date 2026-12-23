@@ -14,7 +14,17 @@ case "$1" in
 	start-stop-daemon -S -q -b -m -p $PIDFILE -x /usr/bin/toon-ui
 	;;
   stop)
+	pid=$(cat $PIDFILE 2>/dev/null)
 	start-stop-daemon -K -q -p $PIDFILE
+	rm -f $PIDFILE	# stopped on purpose (toon-watchd)
+	# it first ends what it is doing and saves the graphs, which can take
+	# seconds: a start before it is gone would do nothing
+	n=0
+	while [ -n "$pid" ] && kill -0 $pid 2>/dev/null; do
+		n=$((n + 1))
+		[ $n -lt 50 ] || { kill -9 $pid; break; }
+		sleep 0.2
+	done
 	# the start-up picture while the rest stops, not the black text console:
 	# after a restart U-Boot shows the same picture (toon-bootsplash); a
 	# start again (restart) ends it

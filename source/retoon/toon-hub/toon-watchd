@@ -1,0 +1,75 @@
+#!/bin/sh
+# Starts a ReToon daemon again when it has stopped by itself (a crash).
+#
+# Each daemon's init script writes a pid file when it starts it and removes
+# that when it stops it. A pid file whose process is gone is therefore a
+# daemon that stopped by itself; one that is switched off has no pid file.
+# The broker (S41toon-broker), toon-bus serve and the web server start
+# themselves again and are not in the list.
+#
+# The first time at once, then with a pause that doubles from 30 seconds to
+# 10 minutes while it keeps stopping; after 10 minutes of running the count
+# starts over. Each restart is in the system log (/var/log/messages).
+# No forks in a round where all is well: a Toon 1 is slow.
+RUN=${WATCH_RUN:-/var/run}
+INIT=${WATCH_INIT:-/etc/init.d}
+EVERY=10	# seconds between two rounds
+QUIET=600	# seconds of running after which a daemon counts as well again
+MAX=600		# the longest pause before the next try
+# process name = init script; the radio before otbr-agent, which needs it
+LIST="toon-sensord=S44toon-sensord toon-m4d=S45toon-m4 toon-boilerd=S46toon-boilerd
+toon-ui=S50toon-ui gp711-rcpd=S60gp711-rcpd toon-zwaved=S61toon-zwaved
+otbr-agent=S62toon-thread toon-mqttd=S70toon-mqttd toon-esphomed=S71toon-esphomed"
+
+now() { read -r up _ < /proc/uptime; now=${up%%.*}; }
+
+# is it gone although nobody stopped it? $pid: the process that was
+gone() {	# name
+	[ -f "$RUN/$1.pid" ] || return 1
+	pid=
+	read -r pid < "$RUN/$1.pid" 2>/dev/null
+	[ -n "$pid" ] || return 1
+	comm=
+	[ -r "/proc/$pid/comm" ] && read -r comm < "/proc/$pid/comm" 2>/dev/null
+	[ "$comm" != "$1" ]
+}
+
+again() {	# name, init script
+	logger -t toon-watchd "$1 stopped, starting it again"
+	case "$1" in
+	gp711-rcpd)
+		# otbr-agent holds the radio's old terminal in Thread mode
+		if [ -f "$RUN/otbr-agent.pid" ]; then
+			"$INIT/S62toon-thread" stop
+			"$INIT/$2" start
+			"$INIT/S62toon-thread" start
+		else
+			"$INIT/$2" start
+		fi ;;
+	otbr-agent) "$INIT/$2" restart ;;	# also ends its helper
+	*) "$INIT/$2" start ;;
+	esac </dev/null >/dev/null 2>&1
+}
+
+while :; do
+	sleep $EVERY
+	for d in $LIST; do
+		name=${d%%=*} script=${d#*=} v=
+		gone "$name" || continue
+		# not a stop or start that is just going on: look again
+		was=$pid
+		sleep 3
+		gone "$name" && [ "$pid" = "$was" ] || continue
+		now
+		key=$(echo "$name" | tr - _)
+		eval "last=\${last_$key:-} pause=\${pause_$key:-0}"
+		if [ -n "$last" ]; then
+			[ $((now - last)) -ge $((QUIET + pause)) ] && pause=0
+			[ $((now - last)) -ge $pause ] || continue
+		fi
+		[ $pause = 0 ] && next=30 || next=$((pause * 2))
+		[ $next -le $MAX ] || next=$MAX
+		eval "last_$key=$now pause_$key=$next"
+		again "$name" "$script"
+	done
+done

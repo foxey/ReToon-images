@@ -55,13 +55,20 @@ out on tariff 2, 5 and 6 on tariff 1. Each reading says whether it is
 electricity in or out, so ReToon gives both kinds the same names. The Engie version of the adapter (EN00, part number
 2000-0000-15-00) has a ninth endpoint, water, for a water meter on the
 gas/heat port; its readings are `water` (m³) and `water_flow` (m³/h). The
-adapter sends a reading every 10 seconds, but only of what changed. After
-ReToon starts, a value that stands still is therefore missing until it
-changes: the other tariff until it becomes active (over a weekend that can
-take a few days), the export until power goes to the grid. No usage is lost
-in the meantime. With
-Z-Wave JS connected nothing changes for it: ReToon only listens. Without a
-client, ReToon answers the radio's frames itself so the readings still come.
+adapter sends a reading every 10 seconds, but only of what changed: a value
+that stands still (the other tariff, the export) would not come for days.
+So when you tick an adapter, ReToon asks it once for all its values. A port
+with nothing on it answers 0 and becomes a sensor at 0 too; disable the ones
+you do not use in Home Assistant.
+This is the only thing ReToon ever sends to an adapter, and only while no
+Z-Wave JS is connected: with one, the question waits until it has left.
+After that, Home Assistant's MQTT broker keeps the values: after a restart
+of ReToon or Home Assistant they are all there, and ReToon takes back from
+the broker what it does not have yet, so the Z-Wave tab shows them too.
+Unticking an adapter takes its sensors and their values away in Home
+Assistant. With Z-Wave JS connected nothing else changes for it: ReToon
+only listens. Without a client, ReToon answers the radio's frames itself so
+the readings still come.
 Untick the adapter once Z-Wave JS shows the readings itself, or Home Assistant
 gets them twice.
 
@@ -74,6 +81,28 @@ Assistant, where a total that jumps up and back would count twice as usage.
 A held-back reading is written to `/var/log/messages` with the adapter's
 report, as `toon-zwaved: node <n> <what> held back`. An adapter added with encryption (S0, S2) cannot be read on
 the side.
+
+### Changing what is on the adapter's ports
+
+ReToon does not change an adapter's settings: they are kept in the adapter
+itself, and one that came with a Toon is already set for the meters it was
+installed with. To change them (another sensor, solar panels added), connect
+Z-Wave JS to the ReToon (Home Assistant, Z-Wave integration, address
+`tcp://<ReToon>:6639`), set the parameter on the adapter's device page, and
+disconnect again if Z-Wave JS was only there for this. The parameters:
+
+| Parameter | What | Values |
+|---|---|---|
+| 1 | gas/heat port | 0 off, 1 gas, 2 heat, 3 water (only the EN00 has water) |
+| 2 | its divider | the meter's pulses per unit; note the old value first |
+| 3 | pulse port (electricity) | 0 off, 1 import, 2 export (solar panels) |
+| 4 | its divider | the meter's pulses per kWh |
+| 5 | P1/laser port | 1 P1 (smart meter), 2 laser sensor |
+
+Parameter 5 is not in Z-Wave JS's description of the adapter yet: set it
+with the action `zwave_js.set_config_parameter` (parameter 5, value size 1).
+A wrong setting makes the adapter stop measuring that port, so note the old
+values first.
 
 ## How it works
 
@@ -89,4 +118,9 @@ State is in `retoon/zwave` on the Toon's own MQTT broker; the meter adapters
 seen are in `retoon/meters`, the readings in `retoon/meter` (`meter.c`: it takes
 the Serial API's ApplicationCommandHandler frames as they pass, unpacks
 CRC-16 encapsulation (a report with a wrong CRC is dropped) and Multi Channel
-encapsulation and decodes Current Data Reports).
+encapsulation and decodes Current Data Reports). The question when an
+adapter is ticked is a Current Data Get for all datasets to each endpoint 1
+to 9 (SendData, Multi Channel), one at a time. `toon-mqttd` publishes the
+readings retained, reads its own kept ones back when it connects, and sends
+what `retoon/meter` lacks to `toon-zwaved` on `retoon/meter/restore`
+(`n<node>_<what>=<value>` lines, not retained).

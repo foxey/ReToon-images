@@ -21,6 +21,12 @@ In zigbee2mqtt, set the adapter to `zoh` (Zigbee on Host) and the port to
 the address on the card. Use a channel that your other Zigbee network does
 not use. The connection has no password and no encryption.
 
+Battery devices (sleepy end devices) can join: the radio tells a device
+that polls when there may be data waiting for it. It keeps the most
+recently heard such devices for that, up to 12. With more battery devices
+than that, one that has not been heard for a while can miss its first
+message after a quiet spell; it gets it at a later poll.
+
 ## Thread
 
 The first time Thread is chosen, the Toon starts a network of its own,

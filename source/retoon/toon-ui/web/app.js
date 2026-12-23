@@ -39,9 +39,11 @@ const TEXT_SIZES = { '': 'Standard', small: 'Small', large: 'Large', 'x-large': 
 const TEXT_COLORS = { '': 'Standard', white: 'White', grey: 'Grey', red: 'Red', orange: 'Orange', amber: 'Amber',
   yellow: 'Yellow', green: 'Green', teal: 'Teal', cyan: 'Cyan', blue: 'Blue', purple: 'Purple', pink: 'Pink',
   own: 'Own colour…' };
-function sizePicker(c, key) {
-  const s = el('select', {}, Object.entries(TEXT_SIZES).map(([k, v]) => el('option', { value: k, textContent: v, selected: (c[key] || '') === k })));
-  s.onchange = () => { if (s.value) c[key] = s.value; else delete c[key]; };
+function sizePicker(c, key, onchange) {
+  /* the state can also fill the tile (our own "fill": the value as large as the tile allows) */
+  const sizes = key === 'state_size' ? { ...TEXT_SIZES, fill: 'Fill the tile' } : TEXT_SIZES;
+  const s = el('select', {}, Object.entries(sizes).map(([k, v]) => el('option', { value: k, textContent: v, selected: (c[key] || '') === k })));
+  s.onchange = () => { if (s.value) c[key] = s.value; else delete c[key]; if (onchange) onchange(); };
   return s;
 }
 function colorPicker(c, key) {
@@ -472,7 +474,8 @@ function sizeRules(c) {
   let auto = 2, min = [2, 1], max = [12, 16], fixed = false;
   if (t === 'tile') {
     auto = (c.features || []).some(f => f.type && FEATURES[f.type]) ? 2 : 1;
-    min = [2, auto];
+    /* one column: only the icon, in the colour of its state (or, filled, the value) */
+    min = [auto > 1 ? 2 : 1, auto];
   } else if (t === 'heading') {
     auto = 1; fixed = true;
   } else if (t === 'thermostat') {
@@ -511,6 +514,7 @@ function placeCard(e, c) {
   e.style.gridColumn = `${p.x + 1} / span ${p.w}`;
   e.style.gridRow = `${p.y + 1} / span ${p.h}`;
   e.classList.toggle('one', p.h === 1);
+  e.classList.toggle('slim', p.w === 1);
   if (e.size) e.size.textContent = `${p.w} × ${p.h}`;
 }
 
@@ -942,13 +946,27 @@ function editCard(cards, index, at) {
         fs.onchange = () => { if (fs.value) c.features = [{ type: fs.value }]; else delete c.features; draw(); };
         const hide = el('input', { type: 'checkbox', checked: !!c.hide_state });
         hide.onchange = () => { if (hide.checked) c.hide_state = true; else delete c.hide_state; };
-        kids.push(text('Icon (empty = automatic)', 'icon', 'mdi:lightbulb'),
-          el('label', { textContent: 'Extra control' }, fs));
-        if (OPTION_LISTS[feat.type]) kids.push(optionPicker(c, feat));
-        kids.push(el('label', { className: 'check' }, hide, 'Hide the state text'),
+        /* a value that fills the tile leaves no room for an extra control,
+           and is the state text itself: neither setting then */
+        const fill = c.state_size === 'fill';
+        kids.push(text('Icon (empty = automatic)', 'icon', 'mdi:lightbulb'));
+        if (!fill) kids.push(el('label', { textContent: 'Extra control' }, fs));
+        if (!fill && OPTION_LISTS[feat.type]) kids.push(optionPicker(c, feat));
+        if (!fill) kids.push(el('label', { className: 'check' }, hide, 'Hide the state text'));
+        kids.push(
           el('label', { textContent: 'Name: text size' }, sizePicker(c, 'name_size')),
           el('label', { textContent: 'Name: colour' }, colorPicker(c, 'name_color')),
-          el('label', { textContent: 'State: text size' }, sizePicker(c, 'state_size')),
+          el('label', { textContent: 'State: text size' }, sizePicker(c, 'state_size', draw)));
+        if (fill) {
+          /* the value alone, as large as the tile: icon and name can go (as Home Assistant's show_icon / show_name) */
+          for (const [key, label] of [['show_icon', 'Show the icon'], ['show_name', 'Show the name']]) {
+            const cb = el('input', { type: 'checkbox', checked: c[key] !== false });
+            cb.onchange = () => { if (cb.checked) delete c[key]; else c[key] = false; };
+            kids.push(el('label', { className: 'check' }, cb, label));
+          }
+          kids.push(el('p', { className: 'hint', textContent: 'The value grows with the tile: make it larger (more columns or rows) for larger digits.' }));
+        }
+        kids.push(
           el('label', { textContent: 'State: colour' }, colorPicker(c, 'state_color')),
           el('label', { textContent: 'Colour when on' }, colorPicker(c, 'on_color')),
           ...tapEditor(c));
@@ -1003,18 +1021,16 @@ function editCard(cards, index, at) {
     if (c.type === 'custom:retoon-app' && !c.app) return alert('Choose an app first.');
     if (c.type === 'custom:retoon-app' && cardInputs) {
       const out = {};
-      for (const [k, get] of Object.entries(cardInputs)) {
-        const v = get();
-        if (typeof v === 'number' && isNaN(v)) return alert(T`${k}: not a number`);
-        out[k] = v;
-      }
+      for (const [k, get] of Object.entries(cardInputs)) out[k] = get();
+      const bad = badNumber(out);
+      if (bad) return alert(T`${bad}: not a number`);
       c.settings = out;
     }
     if (c.type !== 'tile') {
       /* a large dial keeps its buttons (climate-hvac-modes / -preset-modes) */
       if (!(c.type === 'thermostat' && ['dial', 'classic'].includes(c.style || 'dial'))) delete c.features;
       delete c.hide_state;
-      for (const k of ['name_size', 'name_color', 'state_size', 'state_color', 'on_color']) delete c[k];
+      for (const k of ['name_size', 'name_color', 'state_size', 'state_color', 'on_color', 'show_icon']) delete c[k];
     }
     if (c.tap_action && c.tap_action.action === 'perform-action' && !/^[a-z_]+\.[a-z0-9_]+$/.test(c.tap_action.perform_action || ''))
       return alert('Give the action as domain.action, for example script.turn_on.');
@@ -1261,7 +1277,7 @@ async function loadSettings() {
   ui.brightness.value = s.brightness; ui.dim_after.value = s.dim_after; ui.dim_level.value = s.dim_level; ui.dim_grey.checked = s.dim_grey === '1'; ui.dim_touch.checked = s.dim_touch === '1';
   const off = $('#f-off'); off.sleep_off.checked = s.sleep_off === '1'; off.off_from.value = s.off_from || ''; off.off_to.value = s.off_to || '';
   const theme = $('#f-theme');
-  for (const [key, fallback] of Object.entries(themeDefaults)) theme.elements[key].value = s[key] || fallback; themeTimes();
+  for (const [key, fallback] of Object.entries(themeDefaults)) theme.elements[key].value = s[key] || fallback; theme.dim_night.checked = s.dim_night === '1'; themeTimes();
   const hp = $('#f-home'); hp.home_auto.checked = s.home_auto !== '0'; hp.home_after.value = s.home_after || 10; hp.page_anim.checked = s.page_anim !== '0'; hp.nav_icons_only.checked = s.nav_icons_only === '1';
   for (const key of ['nav_mqtt', 'nav_ha', 'nav_clock'])
     hp.elements[key].checked = s[key] !== '0';
@@ -1410,7 +1426,7 @@ async function drawMeters(s) {
         lines.length ? el('p', { className: 'hint', textContent: lines.join('\n'), style: 'white-space:pre-line' }) : '');
     }));
   if (on.length)
-    box.append(el('p', { className: 'hint', textContent: 'An adapter only sends values that change. After a start, the other tariff and the export appear as soon as they change, which can take a few days.' }));
+    box.append(el('p', { className: 'hint', textContent: 'An adapter only sends values that change. When you tick one, ReToon asks it once for all its values (while no Z-Wave JS is connected); after that, Home Assistant\'s MQTT broker keeps them.' }));
 }
 $('#f-zwave').onsubmit = async ev => {
   ev.preventDefault();
@@ -2016,7 +2032,7 @@ const saveUi = async ev => {
   const theme = Object.fromEntries(Object.entries(themeDefaults).map(([key, fallback]) => [key,
     (ev.currentTarget.id === 'f-theme' ? $('#f-theme').elements[key].value : lastSettings[key]) || fallback]));
   try {
-    await api('settings/ui', lines({ brightness: Math.min(100, Math.max(5, parseInt(f.brightness.value) || 80)), dim_after: parseInt(f.dim_after.value) || 0, dim_level: Math.min(100, Math.max(0, isNaN(parseInt(f.dim_level.value)) ? 10 : parseInt(f.dim_level.value))), dim_grey: f.dim_grey.checked ? 1 : 0, dim_touch: f.dim_touch.checked ? 1 : 0, sleep_off: o.sleep_off.checked ? 1 : 0, off_from: o.off_from.value || '', off_to: o.off_to.value || '', home_auto: h.home_auto.checked ? 1 : 0, home_after: Math.min(3600, Math.max(3, parseInt(h.home_after.value) || 10)), page_anim: h.page_anim.checked ? 1 : 0, nav_icons_only: h.nav_icons_only.checked ? 1 : 0,
+    await api('settings/ui', lines({ brightness: Math.min(100, Math.max(5, parseInt(f.brightness.value) || 80)), dim_after: parseInt(f.dim_after.value) || 0, dim_level: Math.min(100, Math.max(0, isNaN(parseInt(f.dim_level.value)) ? 10 : parseInt(f.dim_level.value))), dim_grey: f.dim_grey.checked ? 1 : 0, dim_touch: f.dim_touch.checked ? 1 : 0, dim_night: $('#f-theme').dim_night.checked ? 1 : 0, sleep_off: o.sleep_off.checked ? 1 : 0, off_from: o.off_from.value || '', off_to: o.off_to.value || '', home_auto: h.home_auto.checked ? 1 : 0, home_after: Math.min(3600, Math.max(3, parseInt(h.home_after.value) || 10)), page_anim: h.page_anim.checked ? 1 : 0, nav_icons_only: h.nav_icons_only.checked ? 1 : 0,
       nav_mqtt: h.nav_mqtt.checked ? 1 : 0, nav_ha: h.nav_ha.checked ? 1 : 0, nav_clock: h.nav_clock.checked ? 1 : 0,
       ...theme,
       /* the old setting for every thermostat card (now per card): kept */
@@ -2030,8 +2046,12 @@ $('#f-ui').onsubmit = saveUi;
 $('#f-home').onsubmit = saveUi;
 $('#f-off').onsubmit = saveUi;
 $('#f-theme').onsubmit = saveUi;
-/* the times only matter for Automatic */
-const themeTimes = () => { $('#theme-times').hidden = $('#f-theme').theme_mode.value !== 'auto'; };
+/* the times only matter for Automatic, night while dimmed not for Night */
+const themeTimes = () => {
+  const mode = $('#f-theme').theme_mode.value;
+  $('#theme-times').hidden = mode !== 'auto';
+  $('#theme-dimnight').hidden = mode === 'night';
+};
 $('#f-theme').theme_mode.addEventListener('change', themeTimes);
 $('#theme-reset').onclick = () => {
   const f = $('#f-theme');
@@ -2233,12 +2253,59 @@ function locationSetting(s, v, inputs) {
       el('button', { type: 'button', textContent: "This device's location", onclick: browser })));
 }
 
-function settingRow(s, v, inputs) {
+/* a "list" setting (level 19): its fields as a small form per entry, which the
+   user adds and removes; the value is a list of { <field>: value }. Fields may
+   be any setting but a list of their own; showIf looks at the entry's fields
+   first, then at the settings around it. */
+function listSetting(s, v, inputs, other) {
+  const fields = (Array.isArray(s.fields) ? s.fields : []).filter(f => f && f.key && !['list', 'entities', 'section'].includes(f.type));
+  const max = s.max > 0 ? s.max : 50, rows = [];
+  const box = el('div', { className: 'app-list' });
+  const add = el('button', { type: 'button', textContent: s.addLabel || 'Add' });
+  const title = r => {
+    const name = s.itemLabel && r.inputs[s.itemLabel] ? String(r.inputs[s.itemLabel]() || '') : '';
+    return name || T`Item ${rows.indexOf(r) + 1}`;
+  };
+  const show = () => {
+    for (const r of rows) r.name.textContent = title(r);
+    add.disabled = rows.length >= max;
+  };
+  const addRow = (vals, open) => {
+    const r = { inputs: {}, name: el('span', { translate: false }) };
+    const form = settingsForm(fields, f => f.key in vals ? vals[f.key] : f.default, r.inputs, other);
+    r.node = el('details', { className: 'app-item', open }, el('summary', {}, r.name), form,
+      el('button', { type: 'button', className: 'danger', textContent: 'Remove',
+        onclick: () => { rows.splice(rows.indexOf(r), 1); r.node.remove(); show(); } }));
+    for (const ev of ['input', 'change', 'click']) form.addEventListener(ev, () => setTimeout(show));
+    rows.push(r);
+    box.append(r.node);
+  };
+  for (const x of (Array.isArray(v) ? v : []).slice(0, max)) if (x && typeof x === 'object') addRow(x, false);
+  add.onclick = () => { if (rows.length < max) { addRow({}, true); show(); } };
+  show();
+  inputs[s.key] = () => rows.map(r => Object.fromEntries(Object.entries(r.inputs).map(([k, get]) => [k, get()])));
+  return el('div', {}, el('label', { textContent: s.label || s.key }), box, add);
+}
+
+/* the first number field without a number in the values of a form */
+function badNumber(out) {
+  for (const [k, v] of Object.entries(out)) {
+    if (typeof v === 'number' && isNaN(v)) return k;
+    if (Array.isArray(v)) for (const x of v) {
+      const b = x && typeof x === 'object' ? badNumber(x) : '';
+      if (b) return `${k}: ${b}`;
+    }
+  }
+  return '';
+}
+
+function settingRow(s, v, inputs, other) {
   /* "units": only entities whose state is in one of these units */
   const unitOk = Array.isArray(s.units) && s.units.length ?
     e => s.units.includes((e.state || '').split(' ').slice(1).join(' ')) : undefined;
   let inp;
   if (s.type === 'location') return locationSetting(s, v, inputs);
+  if (s.type === 'list') return listSetting(s, v, inputs, other);
   if (s.type === 'entity') {
     let cur = typeof v === 'string' ? v : '';
     inputs[s.key] = () => cur;
@@ -2303,6 +2370,7 @@ function settingRow(s, v, inputs) {
    Watch the returned box for changes: update() hides and shows again. */
 function settingsForm(list, valueOf, inputs, other = () => undefined) {
   const box = el('div', { className: 'app-settings' }), conds = [];
+  const val = k => k in inputs ? inputs[k]() : other(k);
   let group = null;
   for (const s of Array.isArray(list) ? list : []) {
     if (!s || typeof s !== 'object') continue;
@@ -2313,16 +2381,18 @@ function settingsForm(list, valueOf, inputs, other = () => undefined) {
       continue;
     }
     if (!s.key) continue;
-    const row = settingRow(s, valueOf(s), inputs);
+    const row = settingRow(s, valueOf(s), inputs, val);
     (group || box).append(row);
     if (s.showIf) conds.push([row, s.showIf]);
   }
-  const val = k => k in inputs ? inputs[k]() : other(k);
   const update = () => {
     for (const [node, cond] of conds)
       node.hidden = !(cond && typeof cond === 'object' && Object.entries(cond).every(([k, want]) =>
         (Array.isArray(want) ? want : [want]).some(w => String(w) === String(val(k)))));
+    /* the entries of a list: their fields can depend on the settings here */
+    for (const f of box.querySelectorAll('.app-settings')) f.update();
   };
+  box.update = update;
   for (const ev of ['input', 'change', 'click']) box.addEventListener(ev, () => setTimeout(update));
   update();
   return box;
@@ -2385,11 +2455,9 @@ async function drawApps() {
     form.onsubmit = async ev => {
       ev.preventDefault();
       const out = {};
-      for (const [k, get] of Object.entries(inputs)) {
-        const v = get();
-        if (typeof v === 'number' && isNaN(v)) return say(T`${k}: not a number`, 'bad');
-        out[k] = v;
-      }
+      for (const [k, get] of Object.entries(inputs)) out[k] = get();
+      const bad = badNumber(out);
+      if (bad) return say(T`${bad}: not a number`, 'bad');
       try { await api(`apps/${a.dir}/settings`, JSON.stringify(out)); say('Saved', 'ok'); } catch (e) { fail(e); }
     };
     return form;

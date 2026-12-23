@@ -16,6 +16,7 @@ endef
 define TOON_HUB_INSTALL_TARGET_CMDS
 	$(INSTALL) -D -m 0755 $(@D)/toon-sensord $(TARGET_DIR)/usr/bin/toon-sensord
 	$(INSTALL) -D -m 0755 $(@D)/toon-mqttd $(TARGET_DIR)/usr/bin/toon-mqttd
+	$(INSTALL) -D -m 0755 $(TOON_HUB_PKGDIR)/toon-watchd $(TARGET_DIR)/usr/bin/toon-watchd
 endef
 
 define TOON_HUB_INSTALL_INIT_SYSV
@@ -26,6 +27,7 @@ define TOON_HUB_INSTALL_INIT_SYSV
 	$(INSTALL) -D -m 0755 $(TOON_HUB_PKGDIR)/S49toon-hostkeys $(TARGET_DIR)/etc/init.d/S49toon-hostkeys
 	$(INSTALL) -D -m 0755 $(TOON_HUB_PKGDIR)/S70toon-mqttd $(TARGET_DIR)/etc/init.d/S70toon-mqttd
 	$(INSTALL) -D -m 0755 $(TOON_HUB_PKGDIR)/S90toon-bootscripts $(TARGET_DIR)/etc/init.d/S90toon-bootscripts
+	$(INSTALL) -D -m 0755 $(TOON_HUB_PKGDIR)/S95toon-watchd $(TARGET_DIR)/etc/init.d/S95toon-watchd
 endef
 
 # SSH host keys: only the ones S49toon-hostkeys makes and keeps; dropbear

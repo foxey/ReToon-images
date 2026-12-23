@@ -16,6 +16,7 @@ case "$1" in
 	# running and starts nothing
 	pid=$(cat $PIDFILE 2>/dev/null)
 	start-stop-daemon -K -q -p $PIDFILE
+	rm -f $PIDFILE	# stopped on purpose (toon-watchd)
 	if [ -n "$pid" ]; then
 		for i in $(seq 1 40); do
 			kill -0 "$pid" 2>/dev/null || break

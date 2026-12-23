@@ -138,6 +138,12 @@
  * already decoded at that size); retoon.preload(files, {w, h}) decodes
  * pictures ahead at the size they will be shown, so a change of picture
  * (an animation drawn as separate pictures) never waits.
+ * Level 19: a manifest setting of type "list" (read by the web editor
+ * only): its "fields" are settings of their own, repeated for each entry
+ * the user adds ("max", "addLabel", "itemLabel": the field that names an
+ * entry); the value is a list of objects. And "tile": {"bleed": true}: on a
+ * page of its own (one app card that fills a page without the bar, or the
+ * dimmed page) the app draws to the edges of the screen, without padding.
  */
 #include <ctype.h>
 #include <unistd.h>
@@ -156,7 +162,7 @@
 #include "gif.h"
 #include "ui.h"
 
-#define APPS_API	18
+#define APPS_API	19
 #define APPS_DIR	"/mnt/data/toon-os/apps"
 #define APPS_CONF	CONFIG_DIR "/apps"
 #define MAX_APPS	16
@@ -1362,6 +1368,7 @@ struct card {
 	cJSON *cfg;
 	int h;			/* the height it was drawn for */
 	bool drawing, resized;
+	bool full;		/* alone on a whole screen: no rounded corners */
 	struct card *next;
 };
 
@@ -1492,7 +1499,7 @@ static void draw_card(struct card *c)
 	c->drawing = true;
 	lv_obj_update_layout(c->root);
 	c->h = lv_obj_get_height(c->root);
-	frame_reset(c->root, C_CARD, S(14));
+	frame_reset(c->root, C_CARD, c->full ? 0 : S(14));
 	area = fresh(c->area);
 
 	if (!a->failed && JS_IsFunction(a->ctx, a->tile_fn)) {
@@ -1611,6 +1618,21 @@ static struct app *find_app(const char *id)
 		if (!strcmp(apps[i].id, id))
 			return &apps[i];
 	return NULL;
+}
+
+/* the card is alone on a page without the bar and fills it: to the edges of
+   the screen; its padding stays unless the app's manifest says "bleed" */
+void apps_card_full(lv_obj_t *root)
+{
+	for (struct card *c = cards; c; c = c->next)
+		if (c->root == root) {
+			cJSON *t = cJSON_GetObjectItemCaseSensitive(c->a->manifest, "tile");
+
+			c->full = true;
+			lv_obj_set_style_radius(root, 0, 0);
+			if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(t, "bleed")))
+				lv_obj_set_style_pad_all(root, 0, 0);
+		}
 }
 
 lv_obj_t *apps_card(lv_obj_t *parent, cJSON *cfg, int w)
@@ -4066,6 +4088,8 @@ static const JSCFunctionListEntry retoon_funcs[] = {
 };
 
 /* the manifest's defaults with the saved settings over them */
+static char *read_file(const char *path, size_t *len);
+
 static void load_settings(struct app *a)
 {
 	char path[256];
@@ -4086,16 +4110,12 @@ static void load_settings(struct app *a)
 	a->mt_settings = stat(path, &sb) ? 0 : sb.st_mtime;
 	saved = NULL;
 	{
-		FILE *f = fopen(path, "r");
+		size_t n;
+		char *buf = read_file(path, &n);
 
-		if (f) {
-			char buf[16384];
-			size_t n = fread(buf, 1, sizeof(buf) - 1, f);
-
-			buf[n] = 0;
-			saved = cJSON_Parse(buf);
-			fclose(f);
-		}
+		if (buf)
+			saved = cJSON_ParseWithLength(buf, n);
+		free(buf);
 	}
 	cJSON_ArrayForEach(s, saved) {
 		char *j = cJSON_PrintUnformatted(s);

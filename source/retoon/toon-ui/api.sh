@@ -106,9 +106,15 @@ atomic_save() {
 	return 1
 }
 
-# Replace a key=value file with the allowed keys from the request body.
+# Replace a key=value file with the allowed keys from the request body. To
+# check them first: read_conf (they are in $tmp), bad or put_conf.
 save_conf() {	# file, allowed keys...
-	file=$1; shift
+	conf=$1; shift
+	read_conf "$@"
+	put_conf "$conf"
+}
+bad() { rm -f $tmp; fail "$1"; }
+read_conf() {	# allowed keys...
 	tmp=/tmp/toon-conf.$$
 	body | tr -d '\r' > $tmp.in || fail "Cannot read the settings" "500 Internal Server Error"
 	: > $tmp
@@ -116,8 +122,10 @@ save_conf() {	# file, allowed keys...
 		line=$(grep -m 1 "^$key=" $tmp.in) && echo "$line" >> $tmp
 	done
 	rm -f $tmp.in
-	rw || fail "Cannot write the settings" "500 Internal Server Error"
-	if ! atomic_save "$tmp" "$file"; then
+}
+put_conf() {	# file
+	rw || { rm -f $tmp; fail "Cannot write the settings" "500 Internal Server Error"; }
+	if ! atomic_save "$tmp" "$1"; then
 		rm -f $tmp; ro; fail "Cannot write the settings" "500 Internal Server Error"
 	fi
 	rm -f $tmp
@@ -269,7 +277,7 @@ case "$REQUEST_METHOD $PATH_INFO" in
 "broker_password_set":$bpw,"broker_running":$(pidof mosquitto >/dev/null && echo 1 || echo 0),
 "broker_listening":"$(esc "$(cut -d' ' -f2 /run/toon/broker.ips 2>/dev/null | tr '\n' ' ')")",
 "brightness":"$(esc "$(val $DIR/ui.conf brightness)")","dim_after":"$(esc "$(val $DIR/ui.conf dim_after)")",
-"dim_level":"$(esc "$(val $DIR/ui.conf dim_level)")","dim_grey":"$(esc "$(val $DIR/ui.conf dim_grey)")","dim_touch":"$(esc "$(val $DIR/ui.conf dim_touch)")",
+"dim_level":"$(esc "$(val $DIR/ui.conf dim_level)")","dim_grey":"$(esc "$(val $DIR/ui.conf dim_grey)")","dim_touch":"$(esc "$(val $DIR/ui.conf dim_touch)")","dim_night":"$(esc "$(val $DIR/ui.conf dim_night)")",
 "theme_mode":"$(esc "$(val $DIR/ui.conf theme_mode)")",
 "theme_day_from":"$(esc "$(val $DIR/ui.conf theme_day_from)")",
 "theme_night_from":"$(esc "$(val $DIR/ui.conf theme_night_from)")",
@@ -297,7 +305,7 @@ JSON
 	rm -f $T
 	;;
 "POST /settings/ui")
-	save_conf $DIR/ui.conf brightness dim_after dim_level dim_grey dim_touch home_auto home_after page_anim nav_icons_only nav_mqtt nav_ha nav_clock thermostat_buttons \
+	save_conf $DIR/ui.conf brightness dim_after dim_level dim_grey dim_touch dim_night home_auto home_after page_anim nav_icons_only nav_mqtt nav_ha nav_clock thermostat_buttons \
 		theme_mode theme_day_from theme_night_from theme_day_bg theme_day_card theme_day_text theme_day_accent theme_night_bg theme_night_card theme_night_text theme_night_accent theme_day_bar theme_night_bar \
 		sleep_off off_from off_to
 	ok
@@ -391,19 +399,14 @@ JSON
 	# Z-Wave JS in Home Assistant; allow = the one address that may connect
 	# meters = the meter adapters (nodes) whose readings it reads on the side
 	was="$(val $DIR/zwave.conf mode) $(val $DIR/zwave.conf allow)"
-	save_conf $DIR/zwave.conf mode allow meters
-	case "$(val $DIR/zwave.conf mode)" in
-	remote|local) ;;
-	*) rw; rm -f $DIR/zwave.conf; ro ;;
+	read_conf mode allow meters
+	case "$(val $tmp mode)" in
+	remote|local)
+		val $tmp allow | grep -q '[^0-9.]' && bad "The address has to look like 192.168.1.10"
+		val $tmp meters | grep -q '[^0-9 ]' && bad "Wrong meter adapter"
+		put_conf $DIR/zwave.conf ;;
+	*) rm -f $tmp; rw; rm -f $DIR/zwave.conf; ro ;;
 	esac
-	if val $DIR/zwave.conf allow | grep -q '[^0-9.]'; then
-		rw; rm -f $DIR/zwave.conf; ro
-		fail "The address has to look like 192.168.1.10"
-	fi
-	if val $DIR/zwave.conf meters | grep -q '[^0-9 ]'; then
-		rw; rm -f $DIR/zwave.conf; ro
-		fail "Wrong meter adapter"
-	fi
 	# only the meters changed: toon-zwaved reads them itself, and the
 	# client (Z-Wave JS) keeps its connection
 	[ "$was" = "$(val $DIR/zwave.conf mode) $(val $DIR/zwave.conf allow)" ] ||
@@ -413,14 +416,15 @@ JSON
 "POST /settings/sound")
 	# toon-sound's volume (0..100), both Toons; tap: the sound of a tap
 	# (off, click, beep or a WAV in /mnt/data/toon-os/sounds), toon-ui
-	save_conf $DIR/sound.conf volume tap
-	case "$(val $DIR/sound.conf volume)" in
+	read_conf volume tap
+	case "$(val $tmp volume)" in
 	[0-9]|[1-9][0-9]|100) ;;
-	*) rw; rm -f $DIR/sound.conf; ro; fail "The volume has to be 0 to 100" ;;
+	*) bad "The volume has to be 0 to 100" ;;
 	esac
-	case "$(val $DIR/sound.conf tap)" in
-	*[!A-Za-z0-9_-]*) rw; rm -f $DIR/sound.conf; ro; fail "Wrong sound for a tap" ;;
+	case "$(val $tmp tap)" in
+	*[!A-Za-z0-9_-]*) bad "Wrong sound for a tap" ;;
 	esac
+	put_conf $DIR/sound.conf
 	ok
 	;;
 "POST /sound/test")
@@ -434,19 +438,17 @@ JSON
 	# API on TCP port 6053): on (the default) or off; allow = the one address
 	# that may connect. Home Assistant sets passive/active scanning itself;
 	# scan= in the file is only the fallback and is kept if present.
-	save_conf $DIR/esphome.conf mode allow scan
-	case "$(val $DIR/esphome.conf mode)" in
+	read_conf mode allow scan
+	case "$(val $tmp mode)" in
 	on|off) ;;
-	*) rw; rm -f $DIR/esphome.conf; ro; fail "mode has to be on or off" ;;
+	*) bad "mode has to be on or off" ;;
 	esac
-	if val $DIR/esphome.conf allow | grep -q '[^0-9.]'; then
-		rw; rm -f $DIR/esphome.conf; ro
-		fail "The address has to look like 192.168.1.10"
-	fi
-	case "$(val $DIR/esphome.conf scan)" in
+	val $tmp allow | grep -q '[^0-9.]' && bad "The address has to look like 192.168.1.10"
+	case "$(val $tmp scan)" in
 	""|passive|active) ;;
-	*) rw; rm -f $DIR/esphome.conf; ro; fail "scan has to be passive or active" ;;
+	*) bad "scan has to be passive or active" ;;
 	esac
+	put_conf $DIR/esphome.conf
 	(/etc/init.d/S71toon-esphomed restart >/dev/null 2>&1 &)
 	ok
 	;;

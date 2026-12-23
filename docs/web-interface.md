@@ -59,7 +59,9 @@ its place in it and shows its size as columns × rows:
   On a phone or tablet, drag it by ⠿.
 - **Size**: drag a card's bottom right corner, a cell at a time, as far as
   it fits next to the other cards and what the card needs: a tile is at
-  least one row, or two with an extra control; a graph at least two; the
+  least one row, or two (and two columns) with an extra control; at one
+  column it shows only its icon, in the colour of its state, and a tap
+  switches it as usual; a graph at least two; the
   large thermostat dial at least four; a heading only changes width.
 - **Screen ends**: a dashed line shows where the Toon's screen ends; what is
   under it is only seen by scrolling on the Toon.

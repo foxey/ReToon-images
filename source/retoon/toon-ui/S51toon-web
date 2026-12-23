@@ -16,7 +16,8 @@ LPID=/var/run/toon-lighttpd.pid
 KEEP=/run/toon/web.keep
 val() { sed -n "s/^$1=//p" $DIR/web.conf 2>/dev/null | tail -n 1; }
 rw() { mount -o remount,rw /mnt/data && mkdir -p $DIR && chmod 700 $DIR; }
-ro() { sync; mount -o remount,ro /mnt/data 2>/dev/null; }
+# not while toon-update is writing its download there
+ro() { sync; [ -d /run/toon/update.lock ] || mount -o remount,ro /mnt/data 2>/dev/null; }
 
 write_conf() {	# https: 1 or 0
 	# lighttpd does not start with a module it cannot load; without the

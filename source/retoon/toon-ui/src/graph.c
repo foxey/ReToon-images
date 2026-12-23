@@ -240,7 +240,8 @@ static void stores_save_data(void)
 	if (system("mount -o remount,rw /mnt/data 2>/dev/null"))
 		return;
 	stores_write(DATA_DIR);
-	if (system("sync; mount -o remount,ro /mnt/data 2>/dev/null")) { /* the next writer closes it */ }
+	/* not while toon-update is writing its download there */
+	if (system("sync; [ -e /run/toon/update.lock ] || mount -o remount,ro /mnt/data 2>/dev/null")) { /* the next writer closes it */ }
 }
 
 void graph_save(void)
@@ -498,6 +499,9 @@ static void on_result(cJSON *res, void *user)
 			double t1 = json_time(cJSON_GetObjectItemCaseSensitive(it, "end"));
 			cJSON *m = cJSON_GetObjectItemCaseSensitive(it, "mean");
 
+			/* a meter (state_class total...) has no mean: its reading */
+			if (!cJSON_IsNumber(m))
+				m = cJSON_GetObjectItemCaseSensitive(it, "state");
 			if (!isnan(t0) && !isnan(t1) && cJSON_IsNumber(m))
 				seg_add(s, t0, t1, m->valuedouble);
 			if (!isnan(t1))
@@ -557,10 +561,9 @@ static void ask(struct graph *g, int si)
 			cJSON_AddItemToArray(ids, cJSON_CreateString(g->stat));
 		} else {
 			cJSON_AddItemToArray(ids, cJSON_CreateString("mean"));
-			if (g->kind == K_STATS) {
+			if (g->kind == K_STATS)
 				cJSON_AddItemToArray(ids, cJSON_CreateString("change"));
-				cJSON_AddItemToArray(ids, cJSON_CreateString("state"));
-			}
+			cJSON_AddItemToArray(ids, cJSON_CreateString("state"));
 		}
 	} else {
 		cJSON_AddStringToObject(o, "type", "history/history_during_period");

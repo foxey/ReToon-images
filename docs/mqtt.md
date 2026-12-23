@@ -58,9 +58,10 @@ mosquitto_sub -h toon-1a2b3c -u <user> -P <password> -v -t 'retoon/#'
 mosquitto_pub -h toon-1a2b3c -u <user> -P <password> -t retoon/boiler/set -m 'target 20.5'
 ```
 
-The files stay the source: the daemons read each other's files directly, so
-the thermostat keeps working when the broker is not running. Apps use the
-broker with `retoon.publish` and `retoon.subscribe` (see [apps.md](apps.md)).
+The ReToon's programs have no other way to each other's values: the
+thermostat reads the room temperature from `retoon/climate` and
+`retoon/control`. Apps use the broker with `retoon.publish` and
+`retoon.subscribe` (see [apps.md](apps.md)).
 When no broker is set under Connections → MQTT, the screen uses this one, so
 devices you point at the Toon (Tasmota, ESPHome, zigbee2mqtt) can be put on
 pages without Home Assistant.
@@ -91,7 +92,8 @@ discovery_prefix=homeassistant
 | Binary sensors | "Installation" (the link to the boiler module or the ESP), OpenTherm link (off while the boiler or heat pump does not answer), heat request, cool request (both also without a boiler module, for an external device: see [thermostat.md](thermostat.md)), flame, installation fault, heating active, hot water active, cooling active (the boiler's status flags) |
 | Climate | "Thermostat": off / heat / auto (auto follows the week program, heat holds the temperature: the same as the calendar button on the screen), target 6–30 °C in 0.5 steps, presets, current temperature, heating / idle |
 | Select | "Connection": OpenTherm, On/off; "Thermostat sensor": which of the sensors chosen in the web interface the thermostat works with: `Average` (all of them, as chosen), `Toon` (its own) or one of them by entity id (only when sensors other than the Toon's own are chosen); "Page": the page on the screen, by its name (a page without a name, or with the name of an earlier page, as "Page 2" / "Pagina 2"); choosing one shows it and wakes the screen, for example a page with a camera when the doorbell rings |
-| Number | "Maximum flow temperature" (OpenTherm): the maximum in force now (yours, else the installation's own); setting it makes it a fixed maximum (20–80 °C), the same as Fixed on the Installation page. For a heating curve of your own in Home Assistant, by the outside temperature. It is saved with the settings when it changes, so set it now and then (every quarter of an hour, say), not every few seconds |; "Hot water temperature" (OpenTherm, a boiler with hot water): what the Toon asks for now, else the boiler's own setting; setting it makes it a fixed temperature (30–80 °C, within the boiler's limits) and switches the hot water week program off, the same as setting the temperature on the Thermostat tab without the program. For a hot water temperature by the outside temperature, for example. The boiler keeps it in memory that wears out, so change it a few times a day at most. Through an ESP (OpenTherm over WiFi) from its configuration version 2
+| Number | "Maximum flow temperature" (OpenTherm): the maximum in force now (yours, else the installation's own); setting it makes it a fixed maximum (20–80 °C), the same as Fixed on the Installation page. For a heating curve of your own in Home Assistant, by the outside temperature. It is saved with the settings when it changes, so set it now and then (every quarter of an hour, say), not every few seconds |
+| Number | "Hot water temperature" (OpenTherm, a boiler with hot water): what the Toon asks for now, else the boiler's own setting; setting it makes it a fixed temperature (30–80 °C, within the boiler's limits) and switches the hot water week program off, the same as setting the temperature on the Thermostat tab without the program. For a hot water temperature by the outside temperature, for example. The boiler keeps it in memory that wears out, so change it a few times a day at most. Through an ESP (OpenTherm over WiFi) from its configuration version 2 |
 | Switch | "Thermostat lock": on keeps what is in force now, also over the week program's steps (the red border on the screen), off follows the week program again; "Keep hot water warm" (OpenTherm, a boiler with hot water): off asks the boiler not to keep its tap water at temperature (the same as on the Thermostat tab, Hot water; with some boilers off means no hot water at all) |
 | Light | "Display": backlight on/off and brightness; switched off from Home Assistant, a touch on the screen wakes it again |
 | Notify | "Notification": a message on the Toon's screen, see below |

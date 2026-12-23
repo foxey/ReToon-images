@@ -19,7 +19,9 @@
  *
  * Meter adapters (meter.c) are read from the bytes as they pass. With no
  * client connected and adapters to read, this acknowledges the chip's
- * frames itself, as a client would; it sends nothing else.
+ * frames itself, as a client would. The only thing it sends of its own:
+ * one question to each port of an adapter just ticked in the web
+ * interface, and only while no client is connected (see meter.c).
  */
 #include <arpa/inet.h>
 #include <errno.h>
@@ -46,6 +48,13 @@ static const char *tty_path = TTY;
 static volatile sig_atomic_t stop;
 
 static void on_signal(int sig) { (void)sig; stop = 1; }
+
+/* retoon/meter/restore: the values toon-mqttd kept (meter.c) */
+static void on_restore(const char *topic, const char *payload)
+{
+	(void)topic;
+	meter_restore(payload);
+}
 
 static void status(const char *state, const char *client, const char *bind_addr)
 {
@@ -112,6 +121,7 @@ int main(int argc, char **argv)
 	signal(SIGINT, on_signal);
 	signal(SIGPIPE, SIG_IGN);
 	bus_open("zwaved");
+	bus_on("retoon/meter/restore", on_restore);
 
 	if (inet_pton(AF_INET, bind_addr, &addr.sin_addr) != 1) {
 		fprintf(stderr, "toon-zwaved: bad address %s\n", bind_addr);
@@ -131,10 +141,11 @@ int main(int argc, char **argv)
 	status("waiting", "", bind_addr);
 
 	while (!stop) {
-		struct pollfd p[3] = { { lfd, POLLIN, 0 }, { tty, POLLIN, 0 }, { cfd, POLLIN, 0 } };
+		struct pollfd p[4] = { { lfd, POLLIN, 0 }, { tty, POLLIN, 0 },
+				       { bus_fd(), POLLIN, 0 }, { cfd, POLLIN, 0 } };
 		int n;
 
-		if (poll(p, cfd >= 0 ? 3 : 2, 1000) < 0) {
+		if (poll(p, cfd >= 0 ? 4 : 3, meter_asking() ? 200 : 1000) < 0) {
 			if (errno == EINTR)
 				continue;
 			break;
@@ -164,10 +175,12 @@ int main(int argc, char **argv)
 					tcflush(tty, TCIFLUSH);
 					fprintf(stderr, "toon-zwaved: %s connected\n", peer);
 					status("connected", peer, bind_addr);
-					continue;	/* p[2] was about the client before */
+					continue;	/* p[3] was about the client before */
 				}
 			}
 		}
+		if (p[2].revents & POLLIN)
+			bus_poll();
 		meter_reload();
 		if (p[1].revents & POLLIN) {
 			n = read(tty, buf, sizeof(buf));
@@ -175,7 +188,7 @@ int main(int argc, char **argv)
 				int frames = meter_feed(buf, n);
 
 				if (cfd >= 0 && write_all(cfd, buf, n))
-					p[2].revents |= POLLHUP;
+					p[3].revents |= POLLHUP;
 				/* nobody to acknowledge them: the chip would send
 				   each frame three times */
 				if (cfd < 0 && meter_any_enabled())
@@ -183,13 +196,14 @@ int main(int argc, char **argv)
 						write_all(tty, (const unsigned char *)"\x06", 1);
 			}
 		}
+		meter_tick(tty, cfd >= 0);
 		if (p[1].revents & (POLLERR | POLLHUP)) {
 			fprintf(stderr, "toon-zwaved: %s is gone\n", tty_path);
 			break;
 		}
-		if (cfd >= 0 && (p[2].revents & (POLLIN | POLLHUP | POLLERR))) {
-			n = p[2].revents & POLLIN ? read(cfd, buf, sizeof(buf)) : 0;
-			if (n > 0 && !(p[2].revents & POLLERR)) {
+		if (cfd >= 0 && (p[3].revents & (POLLIN | POLLHUP | POLLERR))) {
+			n = p[3].revents & POLLIN ? read(cfd, buf, sizeof(buf)) : 0;
+			if (n > 0 && !(p[3].revents & POLLERR)) {
 				if (write_all(tty, buf, n))
 					fprintf(stderr, "toon-zwaved: could not write to the chip\n");
 			} else if (!(n < 0 && (errno == EAGAIN || errno == EINTR))) {

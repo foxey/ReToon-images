@@ -32,9 +32,11 @@ case "$1" in
   stop)
 	[ -f $KEEP ] && kill "$(cat $KEEP)" 2>/dev/null
 	rm -f $KEEP
+	pid=$(cat $PIDFILE 2>/dev/null)
 	if start-stop-daemon -K -q -p $PIDFILE; then
+		rm -f $PIDFILE	# stopped on purpose (toon-watchd)
 		n=0
-		while [ -d /proc/$(cat $PIDFILE) ] && [ $n -lt 10 ]; do sleep 1; n=$((n + 1)); done
+		while [ -n "$pid" ] && [ -d /proc/$pid ] && [ $n -lt 10 ]; do sleep 1; n=$((n + 1)); done
 		toon-thread save
 	fi
 	rm -f $PIDFILE
