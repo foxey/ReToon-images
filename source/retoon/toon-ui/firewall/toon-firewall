@@ -301,7 +301,7 @@ revert() {	# reason: timeout, reboot, manual (a note and a popup) or undo (asked
 
 # ---- the popup for a revert (see notify.c) ----------------------------------
 
-notice() {
+notice() {	# "once": the popup after a restart; it stays on the screen until tapped, the note goes
 	[ -f "$NOTICE" ] || return 0
 	[ -z "$TOON_FW_NO_NOTICE" ] || return 0
 	case $(val "$NOTICE" reason) in
@@ -312,7 +312,9 @@ notice() {
 	# the screen may not run yet (boot): wait for it
 	n=0; while ! pidof toon-ui >/dev/null && [ $n -lt 120 ]; do sleep 1; n=$((n + 1)); done
 	sleep 2
-	toon-bus send retoon/notify/set "{\"tag\":\"firewall\",\"level\":\"warning\",\"title\":\"Firewall\",\"message\":\"$why The earlier firewall settings are back.\",\"buttons\":[\"OK\"],\"timeout\":0}"
+	if toon-bus send retoon/notify/set "{\"tag\":\"firewall\",\"level\":\"warning\",\"title\":\"Firewall\",\"message\":\"$why The earlier firewall settings are back.\",\"buttons\":[\"OK\"],\"timeout\":0}"; then
+		[ "$1" != once ] || { rw; rm -f "$NOTICE"; ro; }
+	fi
 }
 ack() {
 	[ -f "$NOTICE" ] || return 0
@@ -361,7 +363,7 @@ case "$1" in
 	fi
 	rm -f "$TIMER" "$TRIAL"
 	load_conf "$CONF"
-	[ -f "$NOTICE" ] && { notice </dev/null >/dev/null 2>&1 & }
+	[ -f "$NOTICE" ] && { notice once </dev/null >/dev/null 2>&1 & }
 	;;
   stop)
 	$NFT delete table $TABLE 2>/dev/null

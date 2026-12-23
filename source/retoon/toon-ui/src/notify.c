@@ -166,6 +166,21 @@ void notify_sound(const char *name, int volume)
 
 /* ---- what happened to a message ------------------------------------------- */
 
+/* the answer to the revert popup of toon-firewall: its note need not show again after a restart */
+static void fw_ack_done(int status, char *out, void *user)
+{
+	(void)status;
+	(void)out;
+	(void)user;
+}
+
+static void fw_ack(void)
+{
+	static char *const argv[] = { "/usr/bin/toon-firewall", "ack", NULL };
+
+	job_run(argv, fw_ack_done, NULL);
+}
+
 /* the end of a message: tell the app, or toon-mqttd when a person did it */
 static void finish(struct note *n, const char *event, const char *button)
 {
@@ -186,6 +201,8 @@ static void finish(struct note *n, const char *event, const char *button)
 		if (s)
 			bus_send(EVENTS_TOPIC, s);
 		free(s);
+		if (!strcmp(n->tag, "firewall"))
+			fw_ack();
 	}
 	free(n);
 }

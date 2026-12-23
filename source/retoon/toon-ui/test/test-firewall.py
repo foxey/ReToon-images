@@ -2,7 +2,7 @@
 """toon-firewall: the rules it makes, and confirm or revert of a change.
 nft itself is a stub that keeps the file it was given, so this checks what the
 script does, not whether the kernel accepts the rules."""
-import os, subprocess, tempfile, time
+import os, shutil, subprocess, tempfile, time
 from pathlib import Path
 
 script = Path(__file__).parent / '../firewall/toon-firewall'
@@ -140,6 +140,34 @@ with tempfile.TemporaryDirectory() as d:
     prop.write_text('enabled=1\nweb=10.0.0.0/20\n')
     fw(env, 'start')
     assert not prop.exists() and status(env)['reverted'] == 'reboot' and 'web=' not in conf.read_text()
+
+    # the popup after a restart is shown once: the screen gets it, the note is gone, a second boot is quiet
+    stubs = folder / 'stubs'; stubs.mkdir()
+    # "pidof toon-ui" finds a process of that name (busybox's own pidof, so a stub on PATH would not be used)
+    shutil.copy(shutil.which('sleep'), stubs / 'toon-ui')
+    screen = subprocess.Popen([str(stubs / 'toon-ui'), '60'])
+    (stubs / 'toon-bus').write_text('#!/bin/sh\necho "$@" >> %s/bus.log\n' % folder)
+    for f in stubs.iterdir(): f.chmod(0o755)
+    env2 = {k: v for k, v in env.items() if k != 'TOON_FW_NO_NOTICE'}
+    env2['PATH'] = str(stubs) + ':' + env['PATH']
+    prop.write_text('enabled=1\nweb=10.0.0.0/20\n')
+    fw(env2, 'start')
+    for _ in range(100):
+        if not notice.exists(): break
+        time.sleep(0.1)
+    bus = (folder / 'bus.log').read_text()
+    assert 'tag' in bus and 'firewall' in bus and 'restarted before the change was confirmed' in bus
+    assert not notice.exists() and 'reverted' not in status(env)
+    (folder / 'bus.log').unlink()
+    fw(env2, 'start'); time.sleep(0.3)
+    assert not (folder / 'bus.log').exists()
+    # a revert while running keeps the note until it is answered (a restart may come first)
+    prop.write_text('enabled=1\nweb=10.0.0.0/20\n')
+    fw(env2, 'revert', 'timeout'); time.sleep(3)
+    assert notice.exists() and 'reverted' in status(env)
+    fw(env, 'ack')
+    screen.terminate(); screen.wait()
+    conf.write_text('enabled=1\n')
 
     # off at once, and off by default
     fw(env, 'off')
