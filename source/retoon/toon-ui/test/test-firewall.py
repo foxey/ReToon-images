@@ -54,6 +54,10 @@ with tempfile.TemporaryDirectory() as d:
 
     # IGMP queries from the router: unanswered, a switch with IGMP snooping stops sending multicast (mDNS)
     assert 'ip protocol igmp accept' in fw(env, 'rules').stdout
+    # MLD (queries, reports) has a hop-by-hop header: matching nexthdr would let it fall through
+    r = fw(env, 'rules').stdout
+    assert 'icmpv6 type { destination-unreachable' in r and 'mld2-listener-report' in r
+    assert not [l for l in r.splitlines() if 'nexthdr icmpv6' in l and not l.strip().startswith('#')]
     # mDNS queries from hosts with a Thread-prefix address (not a local network) must be answered
     assert 'ip6 daddr ff02::fb udp dport 5353 accept' in fw(env, 'rules').stdout
 
